@@ -25,6 +25,18 @@ namespace loader {
 
 std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID rguid);
 
+// Adds the driver, or merges its type into an existing entry for the same library so it is loaded once.
+// A library serving devices of different types (e.g. a display GPU and an NPU) becomes MIXED.
+void addOrMergeDriver(std::vector<DriverLibraryPath> &drivers, DriverLibraryPath &&driver) {
+    auto existing = std::find_if(drivers.begin(), drivers.end(),
+        [&driver](const DriverLibraryPath &d) { return 0 == _stricmp(d.path.c_str(), driver.path.c_str()); });
+    if (drivers.end() == existing) {
+        drivers.push_back(std::move(driver));
+    } else if (existing->driverType != driver.driverType) {
+        existing->driverType = ZEL_DRIVER_TYPE_MIXED;
+    }
+}
+
 std::vector<DriverLibraryPath> discoverEnabledDrivers() {
 
     std::vector<DriverLibraryPath> enabledDrivers;
@@ -37,10 +49,12 @@ std::vector<DriverLibraryPath> discoverEnabledDrivers() {
     envBufferSize = GetEnvironmentVariable("ZE_ENABLE_ALT_DRIVERS", &altDrivers[0], envBufferSize);
     if (!envBufferSize) {
         // Standard drivers discovered from registry - not custom
-        auto displayDrivers = discoverDriversBasedOnDisplayAdapters(GUID_DEVCLASS_DISPLAY);
-        auto computeDrivers = discoverDriversBasedOnDisplayAdapters(GUID_DEVCLASS_COMPUTEACCELERATOR);
-        enabledDrivers.insert(enabledDrivers.end(), displayDrivers.begin(), displayDrivers.end());
-        enabledDrivers.insert(enabledDrivers.end(), computeDrivers.begin(), computeDrivers.end());
+        // The same library can serve both a display GPU and a ComputeAccelerator (MCDM) device.
+        for (const GUID &deviceClass : {GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_COMPUTEACCELERATOR}) {
+            for (auto &driver : discoverDriversBasedOnDisplayAdapters(deviceClass)) {
+                addOrMergeDriver(enabledDrivers, std::move(driver));
+            }
+        }
     } else {
         // Alternative drivers from environment variable - these are custom
         std::stringstream ss(altDrivers.c_str());
@@ -298,11 +312,6 @@ std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID 
             continue;
         }
 
-        bool alreadyOnTheList = (enabledDrivers.end() != std::find_if(enabledDrivers.begin(), enabledDrivers.end(), 
-            [&driverPath](const DriverLibraryPath& d) { return d.path == driverPath.path; }));
-        if (alreadyOnTheList) {
-            continue;
-        }
         driverPath.customDriver = false;
         if (rguid == GUID_DEVCLASS_DISPLAY) {
             driverPath.driverType = ZEL_DRIVER_TYPE_GPU;
@@ -317,7 +326,7 @@ std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID 
             driverPath.driverType = ZEL_DRIVER_TYPE_FORCE_UINT32;
         }
 
-        enabledDrivers.push_back(std::move(driverPath));
+        addOrMergeDriver(enabledDrivers, std::move(driverPath));
     }
     return enabledDrivers;
 }

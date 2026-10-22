@@ -553,8 +553,13 @@ namespace loader
             std::string message = "Initializing driver " + driver.name + " with type " + std::to_string(driver.driverType);\
             debug_trace_message(message, "");
         }
+        // MIXED drivers may serve both GPU and NPU devices, so they are loaded for either request.
+        const bool driverServesGpu = driver.driverType == ZEL_DRIVER_TYPE_GPU || driver.driverType == ZEL_DRIVER_TYPE_DISCRETE_GPU ||
+                                     driver.driverType == ZEL_DRIVER_TYPE_INTEGRATED_GPU || driver.driverType == ZEL_DRIVER_TYPE_MIXED;
+        const bool driverServesNpu = driver.driverType == ZEL_DRIVER_TYPE_NPU || driver.driverType == ZEL_DRIVER_TYPE_OTHER ||
+                                     driver.driverType == ZEL_DRIVER_TYPE_MIXED;
         if ((!desc && (flags == 0 || flags & ZE_INIT_FLAG_GPU_ONLY)) || (desc && desc->flags & ZE_INIT_DRIVER_TYPE_FLAG_GPU)) {
-            if (driver.driverType == ZEL_DRIVER_TYPE_GPU || driver.driverType == ZEL_DRIVER_TYPE_DISCRETE_GPU || driver.driverType == ZEL_DRIVER_TYPE_INTEGRATED_GPU) {
+            if (driverServesGpu) {
                 if (debugTraceEnabled) {
                     std::string message = "init driver " + driver.name + " found GPU Supported Driver.";
                     debug_trace_message(message, "");
@@ -563,7 +568,7 @@ namespace loader
             }
         }
         if ((!desc && (flags == 0 || flags & ZE_INIT_FLAG_VPU_ONLY)) || (desc && desc->flags & ZE_INIT_DRIVER_TYPE_FLAG_NPU)) {
-            if (driver.driverType == ZEL_DRIVER_TYPE_NPU || driver.driverType == ZEL_DRIVER_TYPE_OTHER) {
+            if (driverServesNpu) {
                 if (debugTraceEnabled) {
                     std::string message = "init driver " + driver.name + " found VPU/NPU Supported Driver.";
                     debug_trace_message(message, "");
