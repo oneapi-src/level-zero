@@ -265,7 +265,7 @@ The Linux Dependencies and Windows Dependencies columns list the external librar
 
 RELEASE NOTES
 -------------
-Version 0.1.5 (unreleased)
+Version 0.1.5
 - **New API Functions:**
   - Driver: `zesDriverGetApiVersion`, `zesDriverGetPciDeviceProperties`
 - **New Structures:**
