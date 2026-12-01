@@ -152,8 +152,9 @@ time in nanoseconds).
 For each API call the checker stamps a high-resolution monotonic timestamp in the
 Prologue and reads it again in the Epilogue. The clock is
 `QueryPerformanceCounter` on Windows and `clock_gettime(CLOCK_MONOTONIC_RAW)`
-elsewhere. The measured span is dominated by the underlying driver call and is
-consistent across calls, making it suitable for relative host-cost analysis.
+elsewhere. The measured span includes the underlying driver call plus the
+Prologue cost of any other enabled validation checkers, so it is best used for
+relative host-cost analysis.
 
 To enable, set:
 ```bash

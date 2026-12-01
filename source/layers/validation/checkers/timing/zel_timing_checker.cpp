@@ -99,9 +99,13 @@ void GlobalTimingState::recordEnd(const char *functionName) {
 
     // Emitted directly to stderr (not via the loader logger) so the checker's
     // output does not depend on ZEL_ENABLE_LOADER_LOGGING / ZEL_LOADER_LOGGING_LEVEL
-    // and does not require enabling API-call trace logging.
+    // and does not require enabling API-call trace logging. The line is written
+    // with one call so lines from concurrent threads do not interleave.
     if (liveLogging_) {
-        std::cerr << "[timing] " << functionName << " " << elapsed << " ns\n";
+        std::string line = "[timing] ";
+        line += functionName;
+        line += " " + std::to_string(elapsed) + " ns\n";
+        std::cerr << line;
     }
 }
 

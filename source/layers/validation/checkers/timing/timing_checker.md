@@ -54,10 +54,10 @@ share of total host time, highest first:
 ```
 ==== Level Zero Host API Timing (ns) ====
 Function                                       Calls           Total           Min           Max           Avg        %
-zeInitDrivers                                      2        65581869           666      65581203      32790934   95.84%
-zeCommandListCreateImmediate                       1         2783378       2783378       2783378       2783378    4.07%
-zeCommandListAppendSignalEvent                     1         1928777       1928777       1928777       1928777    2.82%
-zeDeviceGetMemoryProperties                        2           51819           718         51101         25909    0.08%
+zeInitDrivers                                      2        65581869           666      65581203      32790934   93.22%
+zeCommandListCreateImmediate                       1         2783378       2783378       2783378       2783378    3.96%
+zeCommandListAppendSignalEvent                     1         1928777       1928777       1928777       1928777    2.74%
+zeDeviceGetMemoryProperties                        2           51819           718         51101         25909    0.07%
 zeContextCreate                                    1            4219          4219          4219          4219    0.01%
 zeDeviceGet                                        2             682           198           484           341    0.00%
 ```
@@ -74,8 +74,8 @@ by `%` (share of total host time) descending. The `%` column is a percentage val
 
 ```csv
 Function,Calls,TotalNs,MinNs,MaxNs,AvgNs,%
-zeInitDrivers,2,65581869,666,65581203,32790934,95.84
-zeCommandListCreateImmediate,1,2783378,2783378,2783378,2783378,4.07
+zeInitDrivers,2,65581869,666,65581203,32790934,93.22
+zeCommandListCreateImmediate,1,2783378,2783378,2783378,2783378,3.96
 zeContextCreate,1,4219,4219,4219,4219,0.01
 ```
 
@@ -99,6 +99,9 @@ Each call is printed to `stderr` as it completes (verbose):
   of any other validation handlers, so it is best used for relative comparison
   (which APIs cost the most, run-to-run deltas) rather than as an absolute
   driver-only timing.
+- Each thread keeps its own start timestamp, so concurrent calls from several
+  threads are timed independently. The statistics are merged under a lock after
+  the end timestamp is taken, so lock contention is not part of any measured span.
 - First-call costs such as `zeInit` / `zeInitDrivers` are typically much larger
   than steady-state calls because they perform one-time driver initialization.
 
