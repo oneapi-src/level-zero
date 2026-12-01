@@ -1800,6 +1800,22 @@ public:
         GlobalTimingState::getInstance().recordEnd("zeCommandListAppendWaitExternalSemaphoreExt");
         return ZE_RESULT_SUCCESS;
     }
+    virtual ze_result_t zeCommandQueueSignalExternalSemaphoreExtPrologue( ze_command_queue_handle_t hCommandQueue, uint32_t numSemaphores, ze_external_semaphore_ext_handle_t* phSemaphores, ze_external_semaphore_signal_params_ext_t* signalParams, ze_event_handle_t hSignalEvent, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandQueueSignalExternalSemaphoreExtEpilogue( ze_command_queue_handle_t hCommandQueue, uint32_t numSemaphores, ze_external_semaphore_ext_handle_t* phSemaphores, ze_external_semaphore_signal_params_ext_t* signalParams, ze_event_handle_t hSignalEvent, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandQueueSignalExternalSemaphoreExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandQueueWaitExternalSemaphoreExtPrologue( ze_command_queue_handle_t hCommandQueue, uint32_t numSemaphores, ze_external_semaphore_ext_handle_t* phSemaphores, ze_external_semaphore_wait_params_ext_t* waitParams, ze_event_handle_t hSignalEvent, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandQueueWaitExternalSemaphoreExtEpilogue( ze_command_queue_handle_t hCommandQueue, uint32_t numSemaphores, ze_external_semaphore_ext_handle_t* phSemaphores, ze_external_semaphore_wait_params_ext_t* waitParams, ze_event_handle_t hSignalEvent, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandQueueWaitExternalSemaphoreExt");
+        return ZE_RESULT_SUCCESS;
+    }
     virtual ze_result_t zeRTASBuilderCreateExtPrologue( ze_driver_handle_t hDriver, const ze_rtas_builder_ext_desc_t* pDescriptor, ze_rtas_builder_ext_handle_t* phBuilder ) override {
         GlobalTimingState::getInstance().recordStart();
         return ZE_RESULT_SUCCESS;
@@ -2072,6 +2088,14 @@ public:
         GlobalTimingState::getInstance().recordEnd("zeDeviceGetCompilerInfo");
         return ZE_RESULT_SUCCESS;
     }
+    virtual ze_result_t zeDeviceGetCompilerInfoSupportedPrologue( ze_device_handle_t hDevice, ze_device_compiler_info_t paramName, const void* pNext, const void* pElement, const char* pValue, ze_bool_t* pSupported ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeDeviceGetCompilerInfoSupportedEpilogue( ze_device_handle_t hDevice, ze_device_compiler_info_t paramName, const void* pNext, const void* pElement, const char* pValue, ze_bool_t* pSupported , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeDeviceGetCompilerInfoSupported");
+        return ZE_RESULT_SUCCESS;
+    }
     virtual ze_result_t zeCommandQueueSetQosExtPrologue( ze_command_queue_handle_t hCommandQueue, const ze_command_queue_qos_ext_desc_t* desc ) override {
         GlobalTimingState::getInstance().recordStart();
         return ZE_RESULT_SUCCESS;
@@ -2086,6 +2110,78 @@ public:
     }
     virtual ze_result_t zeCommandQueueGetQosExtEpilogue( ze_command_queue_handle_t hCommandQueue, ze_command_queue_qos_ext_properties_t* pProperties , ze_result_t result) override {
         GlobalTimingState::getInstance().recordEnd("zeCommandQueueGetQosExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListVisitExtPrologue( ze_command_list_handle_t hCommandList, const ze_command_visit_ext_desc_t* pDesc ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListVisitExtEpilogue( ze_command_list_handle_t hCommandList, const ze_command_visit_ext_desc_t* pDesc , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListVisitExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeGraphVisitExtPrologue( ze_graph_handle_t hGraph, const ze_command_visit_ext_desc_t* pDesc ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeGraphVisitExtEpilogue( ze_graph_handle_t hGraph, const ze_command_visit_ext_desc_t* pDesc , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeGraphVisitExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListGetNextCommandIdExtPrologue( ze_command_list_handle_t hCommandList, const ze_mutable_command_id_ext_desc_t* desc, uint64_t* pCommandId ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListGetNextCommandIdExtEpilogue( ze_command_list_handle_t hCommandList, const ze_mutable_command_id_ext_desc_t* desc, uint64_t* pCommandId , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListGetNextCommandIdExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListGetNextCommandIdWithKernelsExtPrologue( ze_command_list_handle_t hCommandList, const ze_mutable_command_id_ext_desc_t* desc, uint32_t numKernels, ze_kernel_handle_t* phKernels, uint64_t* pCommandId ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListGetNextCommandIdWithKernelsExtEpilogue( ze_command_list_handle_t hCommandList, const ze_mutable_command_id_ext_desc_t* desc, uint32_t numKernels, ze_kernel_handle_t* phKernels, uint64_t* pCommandId , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListGetNextCommandIdWithKernelsExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandsExtPrologue( ze_command_list_handle_t hCommandList, const ze_mutable_commands_ext_desc_t* desc ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandsExtEpilogue( ze_command_list_handle_t hCommandList, const ze_mutable_commands_ext_desc_t* desc , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListUpdateMutableCommandsExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListIsMutableExtPrologue( ze_command_list_handle_t hCommandList, ze_bool_t* pIsMutable ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListIsMutableExtEpilogue( ze_command_list_handle_t hCommandList, ze_bool_t* pIsMutable , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListIsMutableExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandSignalEventExtPrologue( ze_command_list_handle_t hCommandList, uint64_t commandId, ze_event_handle_t hSignalEvent ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandSignalEventExtEpilogue( ze_command_list_handle_t hCommandList, uint64_t commandId, ze_event_handle_t hSignalEvent , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListUpdateMutableCommandSignalEventExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandWaitEventsExtPrologue( ze_command_list_handle_t hCommandList, uint64_t commandId, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandWaitEventsExtEpilogue( ze_command_list_handle_t hCommandList, uint64_t commandId, uint32_t numWaitEvents, ze_event_handle_t* phWaitEvents , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListUpdateMutableCommandWaitEventsExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandKernelsExtPrologue( ze_command_list_handle_t hCommandList, uint32_t numKernels, uint64_t* pCommandId, ze_kernel_handle_t* phKernels ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeCommandListUpdateMutableCommandKernelsExtEpilogue( ze_command_list_handle_t hCommandList, uint32_t numKernels, uint64_t* pCommandId, ze_kernel_handle_t* phKernels , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeCommandListUpdateMutableCommandKernelsExt");
         return ZE_RESULT_SUCCESS;
     }
     // Experimental Intel extension for counter-based events

@@ -30,8 +30,6 @@ public:
   class ZERtimingChecker : public ZERtimingCheckerGenerated {};
 
   bool enabletiming = false;
-
-  GlobalTimingState &globalTimingState = GlobalTimingState::getInstance();
 };
 extern class timingChecker timing_checker;
 } // namespace validation_layer

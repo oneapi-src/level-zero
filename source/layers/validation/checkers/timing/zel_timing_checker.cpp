@@ -32,10 +32,11 @@ class timingChecker timing_checker;
 
 uint64_t GlobalTimingState::getHostTimestampNs() {
 #if defined(_WIN32)
-    static LARGE_INTEGER frequency = {};
-    if (frequency.QuadPart == 0) {
-        QueryPerformanceFrequency(&frequency);
-    }
+    static const LARGE_INTEGER frequency = [] {
+        LARGE_INTEGER f = {};
+        QueryPerformanceFrequency(&f);
+        return f;
+    }();
     LARGE_INTEGER ticks;
     QueryPerformanceCounter(&ticks);
     if (frequency.QuadPart == 0) {

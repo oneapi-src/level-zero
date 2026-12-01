@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -57,8 +58,6 @@ public:
     void printSummary();
     void writeCsv();
 
-    bool liveLoggingEnabled() const { return liveLogging_; }
-
     // High-resolution monotonic host timestamp in nanoseconds.
     static uint64_t getHostTimestampNs();
 
@@ -66,7 +65,7 @@ private:
     GlobalTimingState() = default;
 
     std::mutex stats_mutex_;
-    std::map<std::string, FunctionTime> stats_;
+    std::map<std::string, FunctionTime, std::less<>> stats_;
 
     bool liveLogging_ = false;
     std::string csvPath_;
