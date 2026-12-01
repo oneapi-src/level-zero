@@ -275,6 +275,8 @@ Version 0.1.5
   - `zes_api_version_t` with `ZES_API_VERSION_*`, and the `ZES_MAKE_VERSION`, `ZES_MAJOR_VERSION` and `ZES_MINOR_VERSION` helpers
 - **Examples:**
   - `pyzes_black_box_test.py`: the driver properties test (`-D`) prints the Sysman API version and the PCI device list, and the global operations test prints the device index and GPU topology extensions.
+- **Bug Fixes:**
+  - Linux: the Level Zero loader is now loaded by SONAME instead of a hardcoded library path
 - **Documentation:**
   - Fixed the structure chaining example, which set `pNext` on an undefined `base` variable
 
