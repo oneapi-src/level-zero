@@ -304,17 +304,17 @@ install(FILES ${LEVEL_ZERO_LOADER_API_HEADERS}
 # still produces all four .deb files without duplicating entries in install_manifest.txt.
 if(CANONICAL_SDK_COMPONENT)
     install(FILES ${LEVEL_ZERO_API_HEADERS}
-        DESTINATION ./include/level_zero
+        DESTINATION include/level_zero
         COMPONENT ${CANONICAL_SDK_COMPONENT}
         EXCLUDE_FROM_ALL
     )
     install(FILES ${LEVEL_ZERO_LAYERS_API_HEADERS}
-        DESTINATION ./include/level_zero/layers
+        DESTINATION include/level_zero/layers
         COMPONENT ${CANONICAL_SDK_COMPONENT}
         EXCLUDE_FROM_ALL
     )
     install(FILES ${LEVEL_ZERO_LOADER_API_HEADERS}
-        DESTINATION ./include/level_zero/loader
+        DESTINATION include/level_zero/loader
         COMPONENT ${CANONICAL_SDK_COMPONENT}
         EXCLUDE_FROM_ALL
     )
@@ -378,7 +378,7 @@ if(NOT DEFINED CPACK_GENERATOR)
         set(CMAKE_INSTALL_PREFIX "LevelZeroSDK/${PROJECT_VERSION}/")
         # Add the script to the install directory
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/scripts/level_zero_sdk_setup.ps1"
-            DESTINATION ./scripts
+            DESTINATION scripts
             COMPONENT ${SDK_COMPONENT_STRING}
         )
 
