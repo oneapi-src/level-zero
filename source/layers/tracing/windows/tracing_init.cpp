@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (C) 2019-2021 Intel Corporation
+ * Copyright (C) 2019-2026 Intel Corporation
  *
  * SPDX-License-Identifier: MIT
  *
@@ -17,6 +17,13 @@ namespace tracing_layer {
  */
 extern "C" BOOL APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     if (fdwReason == DLL_PROCESS_DETACH) {
+      if (lpvReserved) {
+        // Process is terminating: other threads may already be gone and
+        // tracing may still be called late in exit, so intentionally skip
+        // freeing the tracer context. The OS reclaims the memory.
+        // This is not a leak; leak/static analysis findings here are expected.
+        return TRUE;
+      }
       delete pGlobalAPITracerContextImp;
     } else if (fdwReason == DLL_PROCESS_ATTACH) {
       pGlobalAPITracerContextImp = new APITracerContextImp;
