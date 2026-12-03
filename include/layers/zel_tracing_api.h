@@ -192,6 +192,8 @@ zelTracerSetEnabled(
 ///        currently being traced.
 /// 
 /// @details
+///     - Available in loader v1.37.0 and later; use ::zelLoaderGetVersions
+///       to check the loader version at runtime.
 ///     - Must be called from within an epilogue callback of an API that
 ///       returns ::ze_result_t.
 ///     - Not supported from epilogues of driver extension functions
