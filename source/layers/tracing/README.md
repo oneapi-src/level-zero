@@ -178,7 +178,9 @@ Callback handlers are functions that are implemented by the application, and reg
 
 ## Overriding the Return Value
 
-An epilogue callback can replace the value that the traced API returns to the application by calling __zelTracerSetResultReturnValue(ze_result_t value)__ It is available in loader v1.37.0 and later; use __zelLoaderGetVersions__ to check the loader version at runtime:
+An epilogue callback can replace the value that the traced API returns to the application by calling __zelTracerSetResultReturnValue(ze_result_t value)__. It is available in loader v1.37.0 and later; use __zelLoaderGetVersions__ to check the loader version at runtime.
+
+Example:
 
 ```c
 void OnExitEventHostSynchronize(
