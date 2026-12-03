@@ -115,6 +115,7 @@ Key points:
 - Like the core registration functions, this can be called only while __hTracer__ is in the disabled state.
 - Multiple tracers may register the same function; their callbacks are stacked.
 - It requires driver support (see **Driver Support** below) and returns `ZE_RESULT_ERROR_UNSUPPORTED_FEATURE` if the driver does not implement the required hooks.
+- An epilogue cannot change the value the extension function returns. The driver owns it, so __zelTracerSetResultReturnValue__ returns `ZE_RESULT_ERROR_INVALID_ARGUMENT` here (see [Overriding the Return Value](#overriding-the-return-value)). This may be supported in the future.
 
 #### Callback signature
 
@@ -202,6 +203,8 @@ void OnExitEventHostSynchronize(
 Notes:
 - It is only valid from an epilogue of an API that returns `ze_result_t`. Anywhere else it returns `ZE_RESULT_ERROR_INVALID_ARGUMENT` and changes nothing.
 - Epilogues run in tracer registration order. Each later epilogue receives the overridden value as its `result` parameter. The last override wins.
+- It does not work for driver extension functions (see [Registering callbacks for driver extension functions](#registering-callbacks-for-driver-extension-functions)). The driver owns their return value and gives it to the epilogue by value. From these epilogues the function returns `ZE_RESULT_ERROR_INVALID_ARGUMENT`, and the application gets the driver's own result. This may be supported in the future.
+- Sysman (`zes`) and Tools (`zet`) APIs are not traced, so their return values cannot be overridden.
 - APIs that return other types (`zeDriverGetDefaultContext`, `zerGetDefaultContext`, `zerTranslateIdentifierToDeviceHandle`, `zerTranslateDeviceHandleToIdentifier`) are reserved for future type-specific `zelTracerSet<Type>ReturnValue` functions.
 - Older loaders do not provide this function:
     - Applications that link the static loader get `ZE_RESULT_ERROR_UNSUPPORTED_FEATURE` and the original return value is left unchanged.

@@ -194,6 +194,10 @@ zelTracerSetEnabled(
 /// @details
 ///     - Must be called from within an epilogue callback of an API that
 ///       returns ::ze_result_t.
+///     - Not supported from epilogues of driver extension functions
+///       registered with ::zelTracerDriverExtensionRegisterCallback; the
+///       driver owns their return value. This may be supported in the
+///       future.
 ///     - Epilogues run in tracer registration order. Each later epilogue
 ///       receives the overridden value as its `result` parameter; the last
 ///       override wins.
