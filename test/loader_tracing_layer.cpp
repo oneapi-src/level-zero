@@ -1311,6 +1311,57 @@ namespace
         destroyTracer(hTracer);
     }
 
+    TEST_P(TracingParameterizedTest,
+           GivenTwoOverridingTracersWhenFirstIsReEnabledThenItRunsLastAndItsOverrideWins)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogFirst = [](ze_device_get_command_queue_group_properties_params_t *,
+                              ze_result_t, void *, void **) {
+            zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+        auto epilogSecond = [](ze_device_get_command_queue_group_properties_params_t *,
+                               ze_result_t, void *, void **) {
+            zelTracerSetResultReturnValue(ZE_RESULT_ERROR_DEVICE_LOST);
+        };
+
+        zel_tracer_handle_t hFirst = createTracer();
+        zel_tracer_handle_t hSecond = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hFirst, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogFirst)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hSecond, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogSecond)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, true));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hSecond, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        // Enabled first, then second: the second epilogue runs last and wins.
+        uint32_t queueGroupCount = 0;
+        EXPECT_EQ(ZE_RESULT_ERROR_DEVICE_LOST,
+                  zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+
+        // Re-enabling the first tracer moves it to the end, so it now wins.
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, false));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, true));
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN,
+                  zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+
+        destroyTracer(hFirst);
+        destroyTracer(hSecond);
+    }
+
     // The override slot is per thread. Thread A overrides its result and then
     // stays inside its epilogue while thread B makes the same call; B must get
     // the driver's own result and cannot reach A's slot.

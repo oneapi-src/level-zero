@@ -204,7 +204,7 @@ void OnExitEventHostSynchronize(
 
 Notes:
 - It is only valid from an epilogue of an API that returns `ze_result_t`. Anywhere else it returns `ZE_RESULT_ERROR_INVALID_ARGUMENT` and changes nothing.
-- Epilogues run in tracer registration order. Each later epilogue receives the overridden value as its `result` parameter. The last override wins.
+- Epilogues run in the order the tracers were enabled with __zelTracerSetEnabled__. Disabling and re-enabling a tracer moves it to the end. Each later epilogue receives the overridden value as its `result` parameter. The last override wins.
 - It does not work for driver extension functions (see [Registering callbacks for driver extension functions](#registering-callbacks-for-driver-extension-functions)). The driver owns their return value and gives it to the epilogue by value. From these epilogues the function returns `ZE_RESULT_ERROR_INVALID_ARGUMENT`, and the application gets the driver's own result. This may be supported in the future.
 - Sysman (`zes`) and Tools (`zet`) APIs are not traced, so their return values cannot be overridden.
 - APIs that return other types (`zeDriverGetDefaultContext`, `zerGetDefaultContext`, `zerTranslateIdentifierToDeviceHandle`, `zerTranslateDeviceHandleToIdentifier`) are reserved for future type-specific `zelTracerSet<Type>ReturnValue` functions.

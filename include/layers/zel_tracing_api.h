@@ -200,7 +200,9 @@ zelTracerSetEnabled(
 ///       registered with ::zelTracerDriverExtensionRegisterCallback; the
 ///       driver owns their return value. This may be supported in the
 ///       future.
-///     - Epilogues run in tracer registration order. Each later epilogue
+///     - Epilogues run in the order the tracers were enabled with
+///       ::zelTracerSetEnabled; disabling and re-enabling a tracer moves it
+///       to the end. Each later epilogue
 ///       receives the overridden value as its `result` parameter; the last
 ///       override wins.
 ///     - Loaders that predate this function do not provide it. A static
