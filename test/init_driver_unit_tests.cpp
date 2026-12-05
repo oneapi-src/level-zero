@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Intel Corporation
+ * Copyright (C) 2025-2026 Intel Corporation
  * SPDX-License-Identifier: MIT
  */
 
@@ -56,6 +56,40 @@ TEST_F(InitDriverUnitTest, InitWithSingleVPUDriver) {
     ze_result_t result = loader::context->init_driver(vpuDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr);
     EXPECT_EQ(result, ZE_RESULT_SUCCESS);
     EXPECT_TRUE(vpuDriver.ddiInitialized);
+}
+
+// A MIXED driver (e.g. one library serving both a display GPU and an MCDM NPU)
+// must be loaded for both GPU-only and NPU-only requests.
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndGPUOnlyFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_result_t result = loader::context->init_driver(mixedDriver, ZE_INIT_FLAG_GPU_ONLY, nullptr);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndGPUDescFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_init_driver_type_desc_t desc = {};
+    desc.flags = ZE_INIT_DRIVER_TYPE_FLAG_GPU;
+    ze_result_t result = loader::context->init_driver(mixedDriver, 0, &desc);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndVPUOnlyFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_result_t result = loader::context->init_driver(mixedDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndNPUDescFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_init_driver_type_desc_t desc = {};
+    desc.flags = ZE_INIT_DRIVER_TYPE_FLAG_NPU;
+    ze_result_t result = loader::context->init_driver(mixedDriver, 0, &desc);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
 }
 
 TEST_F(InitDriverUnitTest, zeInitWithMultipleDrivers) {
