@@ -13,20 +13,20 @@ import sys
 import argparse
 
 
-def get_ze_api_version_current_value(dump_file_path):
-    """Extract the ZE_API_VERSION_CURRENT value from a dump file."""
+def get_ze_api_version_current_value(dump_file_path, name="ZE_API_VERSION_CURRENT"):
+    """Extract the named *_API_VERSION_CURRENT value from a dump file."""
     try:
         with open(dump_file_path, 'r', encoding='utf-8') as f:
             content = f.read()
         
-        # Pattern to match ZE_API_VERSION_CURRENT and its value
-        pattern = r"'name'\s*=>\s*'ZE_API_VERSION_CURRENT',\s*\n\s*'value'\s*=>\s*'(\d+)'"
+        # Pattern to match the version and its value
+        pattern = r"'name'\s*=>\s*'%s',\s*\n\s*'value'\s*=>\s*'(\d+)'" % name
         match = re.search(pattern, content)
         
         if match:
             return match.group(1)
         else:
-            print(f"Error: Could not find ZE_API_VERSION_CURRENT in {dump_file_path}")
+            print(f"Error: Could not find {name} in {dump_file_path}")
             return None
     except FileNotFoundError:
         print(f"Error: File {dump_file_path} not found")
@@ -36,14 +36,14 @@ def get_ze_api_version_current_value(dump_file_path):
         return None
 
 
-def update_ze_api_version_current(dump_file_path, old_value, new_value):
-    """Update ZE_API_VERSION_CURRENT value in the dump file."""
+def update_ze_api_version_current(dump_file_path, old_value, new_value, name="ZE_API_VERSION_CURRENT"):
+    """Update the named *_API_VERSION_CURRENT value in the dump file."""
     try:
         with open(dump_file_path, 'r', encoding='utf-8') as f:
             content = f.read()
         
-        # Pattern to match ZE_API_VERSION_CURRENT and replace its value
-        pattern = r"('name'\s*=>\s*'ZE_API_VERSION_CURRENT',\s*\n\s*'value'\s*=>\s*')(\d+)(')"
+        # Pattern to match the version and replace its value
+        pattern = r"('name'\s*=>\s*'%s',\s*\n\s*'value'\s*=>\s*')(\d+)(')" % name
         
         def replace_value(match):
             if match.group(2) == new_value:
@@ -61,7 +61,7 @@ def update_ze_api_version_current(dump_file_path, old_value, new_value):
         with open(dump_file_path, 'w', encoding='utf-8') as f:
             f.write(updated_content)
         
-        print(f"Successfully updated ZE_API_VERSION_CURRENT from '{new_value}' to '{old_value}' in {dump_file_path}")
+        print(f"Successfully updated {name} from '{new_value}' to '{old_value}' in {dump_file_path}")
         return True
         
     except Exception as e:
@@ -88,34 +88,42 @@ def main():
     )
     
     args = parser.parse_args()
-    
-    # Get the ZE_API_VERSION_CURRENT value from the old dump
-    old_value = get_ze_api_version_current_value(args.old_dump)
+    reset_version(args, "ZE_API_VERSION_CURRENT")
+    # Sysman has its own enum since #576. Older base dumps do not have it.
+    zes = "'ZES_API_VERSION_CURRENT'"
+    if all(zes in open(p, encoding='utf-8').read() for p in (args.old_dump, args.new_dump)):
+        reset_version(args, "ZES_API_VERSION_CURRENT")
+
+
+def reset_version(args, name):
+    """Set name in the new dump to its value in the old dump."""
+    # Get the version value from the old dump
+    old_value = get_ze_api_version_current_value(args.old_dump, name)
     if old_value is None:
         sys.exit(1)
     
-    # Get the ZE_API_VERSION_CURRENT value from the new dump
-    new_value = get_ze_api_version_current_value(args.new_dump)
+    # Get the version value from the new dump
+    new_value = get_ze_api_version_current_value(args.new_dump, name)
     if new_value is None:
         sys.exit(1)
     
-    print(f"Old dump ({args.old_dump}) ZE_API_VERSION_CURRENT value: {old_value}")
-    print(f"New dump ({args.new_dump}) ZE_API_VERSION_CURRENT value: {new_value}")
+    print(f"Old dump ({args.old_dump}) {name} value: {old_value}")
+    print(f"New dump ({args.new_dump}) {name} value: {new_value}")
     
     if old_value == new_value:
         print("Values are already the same. No update needed.")
-        sys.exit(0)
+        return
     
     if args.dry_run:
-        print(f"DRY RUN: Would update ZE_API_VERSION_CURRENT from '{new_value}' to '{old_value}' in {args.new_dump}")
-        sys.exit(0)
+        print(f"DRY RUN: Would update {name} from '{new_value}' to '{old_value}' in {args.new_dump}")
+        return
     
     # Perform the update
-    success = update_ze_api_version_current(args.new_dump, old_value, new_value)
+    success = update_ze_api_version_current(args.new_dump, old_value, new_value, name)
     
     if success:
         # Verify the change
-        updated_value = get_ze_api_version_current_value(args.new_dump)
+        updated_value = get_ze_api_version_current_value(args.new_dump, name)
         if updated_value == old_value:
             print("Verification successful: Value has been updated correctly.")
         else:
