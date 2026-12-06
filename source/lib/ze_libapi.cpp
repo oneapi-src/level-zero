@@ -8694,6 +8694,13 @@ zeMemPutIpcHandle(
 ///     - After the handle is successfully opened, the returned pointer may be
 ///       accessed by `hDevice` and by any other device of the importing process
 ///       that has P2P connectivity to the exporting device.
+///     - With implicit residency management, on a device other than `hDevice`,
+///       the driver makes the opened memory resident only for pointers passed
+///       to an append operation or set by
+///       ::zeCommandListUpdateMutableCommandsExt, such as a kernel argument or
+///       a copy operand. For indirect access from such a device, the
+///       application must call ::zeContextMakeMemoryResident with that device
+///       before the access.
 ///     - When the IPC handle was originally created from a physical memory
 ///       object (directly via a mapped virtual address), opening the handle
 ///       assigns a new virtual address in the importing process that maps to
@@ -9663,6 +9670,100 @@ zeModuleGetDeviceHandle(
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Checks whether a module is compatible with a device, without creating
+///        the module.
+/// 
+/// @details
+///     - Checks whether a module created by ::zeModuleCreate with the same
+///       hContext, hDevice and desc would be compatible with the device.
+///     - The module is neither compiled nor created.
+///     - ::ZE_RESULT_SUCCESS indicates that the compatibility check was
+///       performed; the result of the check is returned in
+///       pCompatibilityProperties->result.
+///     - If pCompatibilityProperties->result is
+///       ::ZE_MODULE_COMPATIBILITY_RESULT_COMPATIBLE, ::zeModuleCreate with the
+///       same arguments shall not fail due to an incompatibility between the
+///       module and the device. ::zeModuleCreate may still fail for other
+///       reasons, e.g. a module build failure or insufficient memory.
+///     - If pCompatibilityProperties->result is
+///       ::ZE_MODULE_COMPATIBILITY_RESULT_INCOMPATIBLE, ::zeModuleCreate with
+///       the same arguments shall fail.
+///     - desc->pBuildFlags is ignored.
+///     - desc->pConstants must be nullptr; the check describes the module
+///       without specialization constants.
+///     - If ::ze_module_program_exp_desc_t is chained to desc, the module is
+///       compatible only if all of its inputs are compatible with the device.
+///       Linking between the inputs is not checked.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function must be thread-safe.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hContext`
+///         + `nullptr == hDevice`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == desc`
+///         + `nullptr == desc->pInputModule`
+///         + `nullptr == pCompatibilityProperties`
+///     - ::ZE_RESULT_ERROR_INVALID_ENUMERATION
+///         + `::ZE_MODULE_FORMAT_OCLC < desc->format`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_ENUMERATION
+///     - ::ZE_RESULT_ERROR_INVALID_NATIVE_BINARY
+///         + the input module is malformed or of an unrecognized format
+///     - ::ZE_RESULT_ERROR_INVALID_SIZE
+///         + `0 == desc->inputSize`
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///         + `nullptr != desc->pConstants`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///         + an extension structure chained to pCompatibilityProperties is not supported
+ze_result_t ZE_APICALL
+zeModuleCheckCompatibility(
+    ze_context_handle_t hContext,                   ///< [in] handle of the context object
+    ze_device_handle_t hDevice,                     ///< [in] handle of the device
+    const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+    ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const ze_pfnModuleCheckCompatibility_t pfnCheckCompatibility = [] {
+        return ze_lib::context->zeDdiTable.load()->Module.pfnCheckCompatibility;
+    }();
+    if (nullptr == pfnCheckCompatibility) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnCheckCompatibility( hContext, hDevice, desc, pCompatibilityProperties );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnCheckCompatibility = ze_lib::context->zeDdiTable.load()->Module.pfnCheckCompatibility;
+    if( nullptr == pfnCheckCompatibility ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnCheckCompatibility( hContext, hDevice, desc, pCompatibilityProperties );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Create a kernel from the module.
 /// 
 /// @details
@@ -10131,6 +10232,11 @@ zeKernelSetArgumentValue(
 ///     - The application should specify which allocations will be indirectly
 ///       accessed by the kernel to allow driver to optimize which allocations
 ///       are made resident
+///     - Indirect access flags do not make device and shared allocations of
+///       another device resident, including memory opened with
+///       ::zeMemOpenIpcHandle on another device. For indirect access to such an
+///       allocation, the application must call ::zeContextMakeMemoryResident
+///       with the device that executes the kernel.
 ///     - This function may **not** be called from simultaneous threads with the
 ///       same Kernel handle.
 ///     - The implementation of this function should be lock-free.

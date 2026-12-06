@@ -4,7 +4,7 @@
  SPDX-License-Identifier: MIT
 
  @file ze.py
- @version v1.21-r1.21.26
+ @version v1.22-r1.22.20
 
  """
 import platform
@@ -402,6 +402,9 @@ class ze_structure_type_v(IntEnum):
     INIT_DRIVER_PROPERTIES_EXT_DESC = 0x00020058                            ## ::ze_init_driver_properties_ext_desc_t
     COMMAND_VISIT_EXT_DESC = 0x00020059                                     ## ::ze_command_visit_ext_desc_t
     CONCRETE_VISITOR_EXT_DESC = 0x0002005A                                  ## ::ze_concrete_visitor_ext_desc_t
+    DEVICE_IGCA_TARGET_EXT_PROPERTIES = 0x0002005B                          ## ::ze_device_igca_target_ext_properties_t
+    MODULE_IGCA_TARGET_EXT_PROPERTIES = 0x0002005C                          ## ::ze_module_igca_target_ext_properties_t
+    MODULE_COMPATIBILITY_PROPERTIES = 0x0002005D                            ## ::ze_module_compatibility_properties_t
 
 class ze_structure_type_t(c_int):
     def __str__(self):
@@ -591,7 +594,8 @@ class ze_api_version_v(IntEnum):
     _1_19 = ZE_MAKE_VERSION( 1, 19 )                                        ## version 1.19
     _1_20 = ZE_MAKE_VERSION( 1, 20 )                                        ## version 1.20
     _1_21 = ZE_MAKE_VERSION( 1, 21 )                                        ## version 1.21
-    CURRENT = ZE_MAKE_VERSION( 1, 21 )                                      ## latest known version
+    _1_22 = ZE_MAKE_VERSION( 1, 22 )                                        ## version 1.22
+    CURRENT = ZE_MAKE_VERSION( 1, 22 )                                      ## latest known version
 
 class ze_api_version_t(c_int):
     def __str__(self):
@@ -600,7 +604,7 @@ class ze_api_version_t(c_int):
 
 ###############################################################################
 ## @brief Current API version as a macro
-ZE_API_VERSION_CURRENT_M = ZE_MAKE_VERSION( 1, 21 )
+ZE_API_VERSION_CURRENT_M = ZE_MAKE_VERSION( 1, 22 )
 
 ###############################################################################
 ## @brief Maximum driver universal unique id (UUID) size in bytes
@@ -2257,9 +2261,36 @@ class ze_module_properties_t(Structure):
     ]
 
 ###############################################################################
+## @brief Result of module compatibility check
+class ze_module_compatibility_result_v(IntEnum):
+    COMPATIBLE = 0                                                          ## module is compatible with the device
+    INCOMPATIBLE = 1                                                        ## module is not compatible with the device
+
+class ze_module_compatibility_result_t(c_int):
+    def __str__(self):
+        return str(ze_module_compatibility_result_v(self.value))
+
+
+###############################################################################
+## @brief Module compatibility properties
+## 
+## @details
+##     - This structure is returned from ::zeModuleCheckCompatibility.
+##     - Extension structures may be chained via `pNext` to return additional
+##       properties of the module.
+class ze_module_compatibility_properties_t(Structure):
+    _fields_ = [
+        ("stype", ze_structure_type_t),                                 ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("result", ze_module_compatibility_result_t)                    ## [out] result of the compatibility check
+    ]
+
+###############################################################################
 ## @brief Supported kernel creation flags
 class ze_kernel_flags_v(IntEnum):
-    FORCE_RESIDENCY = ZE_BIT(0)                                             ## force all device allocations to be resident during execution
+    FORCE_RESIDENCY = ZE_BIT(0)                                             ## force all device allocations of the device that executes the kernel to
+                                                                            ## be resident during execution
     EXPLICIT_RESIDENCY = ZE_BIT(1)                                          ## application is responsible for all residency of device allocations.
                                                                             ## driver may disable implicit residency management.
 
@@ -2286,7 +2317,11 @@ class ze_kernel_desc_t(Structure):
 class ze_kernel_indirect_access_flags_v(IntEnum):
     HOST = ZE_BIT(0)                                                        ## Indicates that the kernel accesses host allocations indirectly.
     DEVICE = ZE_BIT(1)                                                      ## Indicates that the kernel accesses device allocations indirectly.
+                                                                            ## Allocations of another device are not made resident, even when this
+                                                                            ## flag is set.
     SHARED = ZE_BIT(2)                                                      ## Indicates that the kernel accesses shared allocations indirectly.
+                                                                            ## Allocations of another device are not made resident, even when this
+                                                                            ## flag is set.
 
 class ze_kernel_indirect_access_flags_t(c_int):
     def __str__(self):
@@ -6720,6 +6755,95 @@ class ze_mutable_graph_argument_ext_desc_t(Structure):
     ]
 
 ###############################################################################
+## @brief IGCA Target Extension Name
+ZE_IGCA_TARGET_EXT_NAME = "ZE_extension_igca_target"
+
+###############################################################################
+## @brief IGCA Target Extension Version(s)
+class ze_igca_target_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class ze_igca_target_ext_version_t(c_int):
+    def __str__(self):
+        return str(ze_igca_target_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief Supported IGCA feature set flags
+## 
+## @details
+##     - Used to report the IGCA feature sets of both a device and a module.
+##     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT indicates that the module uses
+##       features specific to its IGCA target. Such a module is not backward
+##       compatible with any other IGCA target and may only be used on a device
+##       reporting the same `target`.
+##     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is only reported by
+##       ::zeModuleGetProperties, via ::ze_module_igca_target_ext_properties_t;
+##       it is never reported by ::zeDeviceGetModuleProperties.
+class ze_igca_feature_set_ext_flags_v(IntEnum):
+    COMPUTE = ZE_BIT(0)                                                     ## IGCA compute (datacenter graphics) feature set
+    RENDER = ZE_BIT(1)                                                      ## IGCA render (client graphics) feature set
+    EXACT = ZE_BIT(2)                                                       ## Exact IGCA target. Only reported by ::zeModuleGetProperties.
+
+class ze_igca_feature_set_ext_flags_t(c_int):
+    def __str__(self):
+        return hex(self.value)
+
+
+###############################################################################
+## @brief Device IGCA target properties queried using
+##        ::zeDeviceGetModuleProperties
+## 
+## @details
+##     - This structure may be returned from ::zeDeviceGetModuleProperties, via
+##       the `pNext` member of ::ze_device_module_properties_t.
+##     - The IGCA target identifies the set of device code features supported
+##       by the device. A higher `target` value denotes a newer IGCA target,
+##       which is backward compatible with all lower IGCA targets.
+##     - A device may support zero or more IGCA feature sets, therefore
+##       `featureSets` is a bitmask. A device that reports 0 supports only the
+##       core IGCA features.
+##     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is never set in `featureSets`.
+class ze_device_igca_target_ext_properties_t(Structure):
+    _fields_ = [
+        ("stype", ze_structure_type_t),                                 ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("target", c_uint32),                                           ## [out] Numeric IGCA target supported by the device
+        ("featureSets", ze_igca_feature_set_ext_flags_t)                ## [out] 0 (none) or a valid combination of
+                                                                        ## ::ze_igca_feature_set_ext_flag_t indicating the IGCA feature sets
+                                                                        ## supported by the device
+    ]
+
+###############################################################################
+## @brief Module IGCA target properties queried using ::zeModuleGetProperties
+## 
+## @details
+##     - This structure may be returned from ::zeModuleGetProperties, via the
+##       `pNext` member of ::ze_module_properties_t.
+##     - `target` and `featureSets` report the IGCA target of the compiled
+##       binary.
+##     - The reported IGCA target may differ from the IGCA target of the device
+##       reported by ::ze_device_igca_target_ext_properties_t, since the driver
+##       may compile the module from an IL module with a compatible but not
+##       identical IGCA target.
+##     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is set in `featureSets` if the
+##       module uses features specific to its IGCA target.
+##     - If the module has no IGCA target, both `target` and `featureSets` are
+##       set to 0.
+class ze_module_igca_target_ext_properties_t(Structure):
+    _fields_ = [
+        ("stype", ze_structure_type_t),                                 ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("target", c_uint32),                                           ## [out] Numeric IGCA target of the module
+        ("featureSets", ze_igca_feature_set_ext_flags_t)                ## [out] 0 (none) or a valid combination of
+                                                                        ## ::ze_igca_feature_set_ext_flag_t indicating the IGCA feature sets of
+                                                                        ## the module's IGCA target
+    ]
+
+###############################################################################
 ## @brief Tracing callback tables are not generated for python; this is opaque
 ##        so the tools API can alias it.
 class ze_callbacks_t(Structure):
@@ -8625,6 +8749,13 @@ if __use_win_types:
 else:
     _zeModuleGetDeviceHandle_t = CFUNCTYPE( ze_result_t, ze_module_handle_t, POINTER(ze_device_handle_t) )
 
+###############################################################################
+## @brief Function-pointer for zeModuleCheckCompatibility
+if __use_win_types:
+    _zeModuleCheckCompatibility_t = WINFUNCTYPE( ze_result_t, ze_context_handle_t, ze_device_handle_t, POINTER(ze_module_desc_t), POINTER(ze_module_compatibility_properties_t) )
+else:
+    _zeModuleCheckCompatibility_t = CFUNCTYPE( ze_result_t, ze_context_handle_t, ze_device_handle_t, POINTER(ze_module_desc_t), POINTER(ze_module_compatibility_properties_t) )
+
 
 ###############################################################################
 ## @brief Table of Module functions pointers
@@ -8639,7 +8770,8 @@ class _ze_module_dditable_t(Structure):
         ("pfnGetProperties", c_void_p),                                 ## _zeModuleGetProperties_t
         ("pfnGetFunctionPointer", c_void_p),                            ## _zeModuleGetFunctionPointer_t
         ("pfnInspectLinkageExt", c_void_p),                             ## _zeModuleInspectLinkageExt_t
-        ("pfnGetDeviceHandle", c_void_p)                                ## _zeModuleGetDeviceHandle_t
+        ("pfnGetDeviceHandle", c_void_p),                               ## _zeModuleGetDeviceHandle_t
+        ("pfnCheckCompatibility", c_void_p)                             ## _zeModuleCheckCompatibility_t
     ]
 
 ###############################################################################
@@ -9587,6 +9719,7 @@ class ZE_DDI:
         self.zeModuleGetFunctionPointer = _zeModuleGetFunctionPointer_t(self.__dditable.Module.pfnGetFunctionPointer)
         self.zeModuleInspectLinkageExt = _zeModuleInspectLinkageExt_t(self.__dditable.Module.pfnInspectLinkageExt)
         self.zeModuleGetDeviceHandle = _zeModuleGetDeviceHandle_t(self.__dditable.Module.pfnGetDeviceHandle)
+        self.zeModuleCheckCompatibility = _zeModuleCheckCompatibility_t(self.__dditable.Module.pfnCheckCompatibility)
 
         # call driver to get function pointers
         _ModuleBuildLog = _ze_module_build_log_dditable_t()

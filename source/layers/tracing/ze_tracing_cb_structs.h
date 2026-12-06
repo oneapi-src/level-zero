@@ -342,6 +342,7 @@ typedef struct _zel_ze_module_callbacks_t
     ze_pfnModuleGetPropertiesCb_t                                   pfnGetPropertiesCb;
     ze_pfnModuleGetFunctionPointerCb_t                              pfnGetFunctionPointerCb;
     ze_pfnModuleGetDeviceHandleCb_t                                 pfnGetDeviceHandleCb;
+    ze_pfnModuleCheckCompatibilityCb_t                              pfnCheckCompatibilityCb;
     ze_pfnModuleInspectLinkageExtCb_t                               pfnInspectLinkageExtCb;
 } zel_ze_module_callbacks_t;
 

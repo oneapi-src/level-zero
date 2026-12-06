@@ -920,6 +920,38 @@ inline std::string to_string(const zes_mem_ext_bandwidth_t& desc) {
     return to_string(&desc);
 }
 
+inline std::string to_string(const zes_mem_bandwidth_sample_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", sampleSize=" << to_string(desc->sampleSize);
+    oss << ", minSampleIntervalUs=" << to_string(desc->minSampleIntervalUs);
+    oss << ", maxSampleIntervalUs=" << to_string(desc->maxSampleIntervalUs);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_mem_bandwidth_sample_properties_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_mem_bandwidth_sample_result_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", readBandwidth=" << to_string(desc->readBandwidth);
+    oss << ", writeBandwidth=" << to_string(desc->writeBandwidth);
+    oss << ", intervalUs=" << to_string(desc->intervalUs);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_mem_bandwidth_sample_result_t& desc) {
+    return to_string(&desc);
+}
+
 inline std::string to_string(const zes_perf_properties_t* desc) {
     if (!desc) return "nullptr";
     std::ostringstream oss;
@@ -1543,6 +1575,20 @@ inline std::string to_string(const zes_device_ext_state_t& desc) {
     return to_string(&desc);
 }
 
+inline std::string to_string(const zes_device_power_event_reason_ext_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", reasons=" << to_string(&desc->reasons);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_device_power_event_reason_ext_t& desc) {
+    return to_string(&desc);
+}
+
 inline std::string to_string(const zes_oem_serial_id_ext_properties_t* desc) {
     if (!desc) return "nullptr";
     std::ostringstream oss;
@@ -1727,6 +1773,84 @@ inline std::string to_string(const zes_device_soc_uid_ext_properties_t* desc) {
 }
 
 inline std::string to_string(const zes_device_soc_uid_ext_properties_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_device_page_info_ext_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", pageAddress=" << to_string(desc->pageAddress);
+    oss << ", pageSize=" << to_string(desc->pageSize);
+    oss << ", pageStatus=" << to_string(&desc->pageStatus);
+    oss << ", pageOfflineCause=" << to_string(&desc->pageOfflineCause);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_device_page_info_ext_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_device_page_offline_ext_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", maxLimitOfflinePages=" << to_string(desc->maxLimitOfflinePages);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_device_page_offline_ext_properties_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_mem_critical_temp_ext_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", criticalTemperature=" << to_string(desc->criticalTemperature);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_mem_critical_temp_ext_properties_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_mem_host_visible_ext_state_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", hostVisibleSize=" << to_string(desc->hostVisibleSize);
+    oss << ", hostVisibleUsed=" << to_string(desc->hostVisibleUsed);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_mem_host_visible_ext_state_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const zes_pci_config_ext_state_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", dsCommandParityErrors=" << to_string(desc->dsCommandParityErrors);
+    oss << ", dsDataParityErrors=" << to_string(desc->dsDataParityErrors);
+    oss << ", usCommandParityErrors=" << to_string(desc->usCommandParityErrors);
+    oss << ", usDataParityErrors=" << to_string(desc->usDataParityErrors);
+    oss << ", linkPresentState=" << to_string(desc->linkPresentState);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const zes_pci_config_ext_state_t& desc) {
     return to_string(&desc);
 }
 

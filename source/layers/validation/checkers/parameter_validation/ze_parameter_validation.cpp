@@ -2812,6 +2812,47 @@ namespace validation_layer
 
 
     ze_result_t
+    ZEParameterValidation::zeModuleCheckCompatibilityPrologue(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        )
+    {
+        if( nullptr == hContext )
+            return ZE_RESULT_ERROR_INVALID_NULL_HANDLE;
+
+        if( nullptr == hDevice )
+            return ZE_RESULT_ERROR_INVALID_NULL_HANDLE;
+
+        if( nullptr == desc )
+            return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+
+        if( nullptr == desc->pInputModule )
+            return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+
+        if( nullptr == pCompatibilityProperties )
+            return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+
+        if( ZE_MODULE_FORMAT_OCLC < desc->format )
+            return ZE_RESULT_ERROR_INVALID_ENUMERATION;
+
+        if( 0 == desc->inputSize )
+            return ZE_RESULT_ERROR_INVALID_SIZE;
+
+        if( nullptr != desc->pConstants )
+            return ZE_RESULT_ERROR_INVALID_ARGUMENT;
+
+        auto retVal = ZE_RESULT_SUCCESS;
+        retVal = ParameterValidation::validateExtensions(desc);
+        if(retVal)
+            return retVal;
+        retVal = ParameterValidation::validateExtensions(pCompatibilityProperties);
+        return retVal;
+    }
+
+
+    ze_result_t
     ZEParameterValidation::zeKernelCreatePrologue(
         ze_module_handle_t hModule,                     ///< [in] handle of the module
         const ze_kernel_desc_t* desc,                   ///< [in] pointer to kernel descriptor

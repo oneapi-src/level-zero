@@ -4146,6 +4146,35 @@ namespace driver
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zeModuleCheckCompatibility
+    __zedlllocal ze_result_t ZE_APICALL
+    zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnCheckCompatibility = context.zeDdiTable.Module.pfnCheckCompatibility;
+        if( nullptr != pfnCheckCompatibility )
+        {
+            result = pfnCheckCompatibility( hContext, hDevice, desc, pCompatibilityProperties );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zeModuleCheckCompatibility", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zeKernelCreate
     __zedlllocal ze_result_t ZE_APICALL
     zeKernelCreate(
@@ -9729,6 +9758,10 @@ zeGetModuleProcAddrTable(
 
     if (version >= ZE_API_VERSION_1_18) {
     pDdiTable->pfnGetDeviceHandle                        = driver::zeModuleGetDeviceHandle;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnCheckCompatibility                     = driver::zeModuleCheckCompatibility;
     }
 
     if (version >= ZE_API_VERSION_1_3) {

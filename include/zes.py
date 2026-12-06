@@ -4,7 +4,7 @@
  SPDX-License-Identifier: MIT
 
  @file zes.py
- @version v1.21-r1.21.26
+ @version v1.22-r1.22.20
 
  """
 import platform
@@ -176,6 +176,8 @@ class zes_structure_type_v(IntEnum):
     DEVICE_EXT_PROPERTIES = 0x2d                                            ## ::zes_device_ext_properties_t
     DEVICE_UUID = 0x2e                                                      ## ::zes_uuid_t
     DRIVER_PROPERTIES = 0x2f                                                ## ::zes_driver_properties_t
+    MEM_BANDWIDTH_SAMPLE_PROPERTIES = 0x30                                  ## ::zes_mem_bandwidth_sample_properties_t
+    MEM_BANDWIDTH_SAMPLE_RESULT = 0x31                                      ## ::zes_mem_bandwidth_sample_result_t
     POWER_DOMAIN_EXP_PROPERTIES = 0x00020001                                ## ::zes_power_domain_exp_properties_t
     MEM_BANDWIDTH_COUNTER_BITS_EXP_PROPERTIES = 0x00020002                  ## ::zes_mem_bandwidth_counter_bits_exp_properties_t
     MEMORY_PAGE_OFFLINE_STATE_EXP = 0x00020003                              ## ::zes_mem_page_offline_state_exp_t
@@ -205,6 +207,12 @@ class zes_structure_type_v(IntEnum):
     DEVICE_GPU_TOPOLOGY_EXT_PROPERTIES = 0x00020027                         ## ::zes_device_gpu_topology_ext_properties_t
     DEVICE_SOC_UID_EXT_PROPERTIES = 0x00020028                              ## ::zes_device_soc_uid_ext_properties_t
     INFO_LOG_DECODABLE_FIELD_INFO_EXT = 0x00020029                          ## ::zes_info_log_decodable_field_info_ext_t
+    PCI_CONFIG_EXT_STATE = 0x00020030                                       ## ::zes_pci_config_ext_state_t
+    DEVICE_PAGE_INFO_EXT = 0x00020031                                       ## ::zes_device_page_info_ext_t
+    DEVICE_PAGE_OFFLINE_EXT_PROPERTIES = 0x00020032                         ## ::zes_device_page_offline_ext_properties_t
+    MEM_HOST_VISIBLE_EXT_STATE = 0x00020033                                 ## ::zes_mem_host_visible_ext_state_t
+    DEVICE_POWER_EVENT_REASON_EXT = 0x00020034                              ## ::zes_device_power_event_reason_ext_t
+    MEM_CRITICAL_TEMP_EXT_PROPERTIES = 0x00020035                           ## ::zes_mem_critical_temp_ext_properties_t
 
 class zes_structure_type_t(c_int):
     def __str__(self):
@@ -327,7 +335,8 @@ class zes_api_version_v(IntEnum):
     _1_19 = ZES_MAKE_VERSION( 1, 19 )                                       ## version 1.19
     _1_20 = ZES_MAKE_VERSION( 1, 20 )                                       ## version 1.20
     _1_21 = ZES_MAKE_VERSION( 1, 21 )                                       ## version 1.21
-    CURRENT = ZES_MAKE_VERSION( 1, 21 )                                     ## latest known version
+    _1_22 = ZES_MAKE_VERSION( 1, 22 )                                       ## version 1.22
+    CURRENT = ZES_MAKE_VERSION( 1, 22 )                                     ## latest known version
 
 class zes_api_version_t(c_int):
     def __str__(self):
@@ -336,7 +345,7 @@ class zes_api_version_t(c_int):
 
 ###############################################################################
 ## @brief Current sysman API version as a macro
-ZES_API_VERSION_CURRENT_M = ZES_MAKE_VERSION( 1, 21 )
+ZES_API_VERSION_CURRENT_M = ZES_MAKE_VERSION( 1, 22 )
 
 ###############################################################################
 ## @brief Maximum extension name string size
@@ -1169,6 +1178,9 @@ class zes_event_type_flags_v(IntEnum):
                                                                             ## ::zesDeviceGetState() to determine the reasons for the reset).
     SURVIVABILITY_MODE_DETECTED = ZE_BIT(15)                                ## Event is triggered when graphics driver encounter an error condition.
     INFO_LOG_CPER_DATA_AVAILABLE_EXT = ZE_BIT(16)                           ## Event is triggered when the CPER format info log data is available.
+    DEVICE_POWER_EVENT_PENDING_EXT = ZE_BIT(17)                             ## Event is triggered when the device is about to undergo a power event
+                                                                            ## such as a power removal, power cycle or reset (use
+                                                                            ## ::zesDeviceGetPowerEventReasonExt() to determine the reason).
 
 class zes_event_type_flags_t(c_int):
     def __str__(self):
@@ -1848,6 +1860,46 @@ class zes_mem_bandwidth_t(Structure):
 class zes_mem_ext_bandwidth_t(Structure):
     _fields_ = [
         ("memoryTimestampValidBits", c_uint32)                          ## [out] Returns the number of valid bits in the timestamp values
+    ]
+
+###############################################################################
+## @brief Properties of the memory bandwidth samples of a memory module
+## 
+## @details
+##     - This structure may be returned from ::zesMemoryGetProperties via the
+##       `pNext` member of ::zes_mem_properties_t.
+##     - The application allocates the buffers which
+##       ::zesMemoryBandwidthSampleGet fills, using `sampleSize`.
+##     - `sampleSize` is 0 if the memory module does not support memory
+##       bandwidth samples.
+class zes_mem_bandwidth_sample_properties_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("sampleSize", c_size_t),                                       ## [out] size in bytes of the buffer that the application must allocate
+                                                                        ## for each sample passed to ::zesMemoryBandwidthSampleGet.
+        ("minSampleIntervalUs", c_uint64),                              ## [out] minimum time in microseconds between the two samples passed to
+                                                                        ## ::zesMemoryBandwidthSampleCalculate for which the result is accurate.
+        ("maxSampleIntervalUs", c_uint64)                               ## [out] maximum time in microseconds between the two samples passed to
+                                                                        ## ::zesMemoryBandwidthSampleCalculate for which the result is valid. The
+                                                                        ## bandwidth counters of the device wrap around, and a longer interval
+                                                                        ## can hide a wrap around and give a wrong result.
+    ]
+
+###############################################################################
+## @brief Memory bandwidth computed from two memory bandwidth samples
+## 
+## @details
+##     - This structure is returned from ::zesMemoryBandwidthSampleCalculate.
+class zes_mem_bandwidth_sample_result_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("readBandwidth", c_uint64),                                    ## [out] read bandwidth between the two samples, in bytes per second.
+        ("writeBandwidth", c_uint64),                                   ## [out] write bandwidth between the two samples, in bytes per second.
+        ("intervalUs", c_uint64)                                        ## [out] time in microseconds between the two samples.
     ]
 
 ###############################################################################
@@ -2554,12 +2606,14 @@ class zes_mem_page_offline_state_exp_version_t(c_int):
 
 
 ###############################################################################
-## @brief Extension properties for Memory State
+## @brief [DEPRECATED since 1.22] Extension properties for Memory State
 ## 
 ## @details
 ##     - This structure may be returned from ::zesMemoryGetState via the
 ##       `pNext` member of ::zes_mem_state_t
 ##     - These additional parameters get Memory Page Offline Metrics
+## 
+## @deprecated Since 1.22. Use ::zes_device_page_offline_ext_properties_t instead.
 class zes_mem_page_offline_state_exp_t(Structure):
     _fields_ = [
         ("stype", zes_structure_type_t),                                ## [in] type of this structure
@@ -2903,7 +2957,8 @@ ZES_DEVICE_EXT_STATE_NAME = "ZES_extension_device_state"
 ## @brief Device State Extension Version(s)
 class zes_device_ext_state_version_v(IntEnum):
     _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
-    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+    _1_1 = ZE_MAKE_VERSION( 1, 1 )                                          ## version 1.1
+    CURRENT = ZE_MAKE_VERSION( 1, 1 )                                       ## latest known version
 
 class zes_device_ext_state_version_t(c_int):
     def __str__(self):
@@ -2919,6 +2974,9 @@ class zes_device_state_ext_flags_v(IntEnum):
     FLASH_OVERRIDE = ZE_BIT(3)                                              ## The device has flash override enabled
     GPU_LOST = ZE_BIT(4)                                                    ## The GPU has fallen off the pci bus or is otherwise inaccessible
     DRIVER_NOT_LOADED = ZE_BIT(5)                                           ## No kernel driver is bound to the device
+    POWER_EVENT_PENDING = ZE_BIT(6)                                         ## The device is about to undergo a power event (power removal, power
+                                                                            ## cycle or reset). Use ::zesDeviceGetPowerEventReasonExt() to read the
+                                                                            ## reason.
 
 class zes_device_state_ext_flags_t(c_int):
     def __str__(self):
@@ -2932,8 +2990,8 @@ class zes_device_state_ext_flags_t(c_int):
 ##     - This structure may be returned from ::zesDeviceGetState via the
 ##       `pNext` member of ::zes_device_state_t
 ##     - Provides extended device state information including wedged state,
-##       survivability mode, flash override status, GPU lost condition, and
-##       kernel driver binding status
+##       survivability mode, flash override status, GPU lost condition, kernel
+##       driver binding status, and pending power event condition
 class zes_device_ext_state_t(Structure):
     _fields_ = [
         ("stype", zes_structure_type_t),                                ## [in] type of this structure
@@ -2941,6 +2999,43 @@ class zes_device_ext_state_t(Structure):
                                                                         ## structure (i.e. contains stype and pNext).
         ("flags", zes_device_state_ext_flags_t)                         ## [out] Device state flags. Returns 0 (if state cannot be determined) or
                                                                         ## a combination of ::zes_device_state_ext_flags_t
+    ]
+
+###############################################################################
+## @brief Device power event reason flags
+## 
+## @details
+##     - A power event is a power removal, power cycle or reset of the device.
+##     - These flags describe why the device is about to undergo a power event
+##       when ::ZES_DEVICE_STATE_EXT_FLAG_POWER_EVENT_PENDING is set in flags
+##       of ::zes_device_ext_state_t
+##     - More than one flag may be set if the power event has multiple
+##       concurrent reasons
+class zes_device_power_event_reason_ext_flags_v(IntEnum):
+    FIRMWARE_DOWNLOAD = ZE_BIT(0)                                           ## The device will be reset for a firmware download
+    THERMAL_TRIP = ZE_BIT(1)                                                ## The device will be powered down due to a thermal trip
+    OOB_REQUEST = ZE_BIT(2)                                                 ## The device will be powered down due to an out-of-band request
+    OOB_RESET = ZE_BIT(3)                                                   ## The device will be reset due to an out-of-band reset
+    CATASTROPHIC_ERROR = ZE_BIT(4)                                          ## A catastrophic error occurred and the device requires a cold reset
+
+class zes_device_power_event_reason_ext_flags_t(c_int):
+    def __str__(self):
+        return hex(self.value)
+
+
+###############################################################################
+## @brief Device power event reason
+## 
+## @details
+##     - This structure is returned from ::zesDeviceGetPowerEventReasonExt()
+class zes_device_power_event_reason_ext_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("reasons", zes_device_power_event_reason_ext_flags_t)          ## [out] Reasons for the pending power event. Returns 0 (if no power
+                                                                        ## event is pending or the reason cannot be determined) or a combination
+                                                                        ## of ::zes_device_power_event_reason_ext_flags_t
     ]
 
 ###############################################################################
@@ -3435,6 +3530,209 @@ class zes_device_soc_uid_ext_properties_t(Structure):
     ]
 
 ###############################################################################
+## @brief Device Memory Page Offline Extension Name
+ZES_DEVICE_PAGE_OFFLINE_EXT_NAME = "ZES_extension_device_page_offline"
+
+###############################################################################
+## @brief Device Memory Page Offline Extension Version(s)
+class zes_device_page_offline_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class zes_device_page_offline_ext_version_t(c_int):
+    def __str__(self):
+        return str(zes_device_page_offline_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief Memory Page status
+class zes_device_page_status_ext_v(IntEnum):
+    UNKNOWN = 0                                                             ## Memory page status is unknown
+    OFFLINE = 1                                                             ## Memory page is offline
+    PENDING_OFFLINE = 2                                                     ## Memory page is pending offline
+    ERROR_OFFLINE = 3                                                       ## Memory page could not be offlined
+
+class zes_device_page_status_ext_t(c_int):
+    def __str__(self):
+        return str(zes_device_page_status_ext_v(self.value))
+
+
+###############################################################################
+## @brief Memory Page offline cause
+class zes_device_page_offline_cause_ext_v(IntEnum):
+    UNKNOWN = 0                                                             ## The cause for which the page was offlined could not be determined
+    SINGLE_BIT_ECC_ERROR = 1                                                ## Page offlined due to single-bit ECC error
+    DOUBLE_BIT_ECC_ERROR = 2                                                ## Page offlined due to double-bit ECC error
+
+class zes_device_page_offline_cause_ext_t(c_int):
+    def __str__(self):
+        return str(zes_device_page_offline_cause_ext_v(self.value))
+
+
+###############################################################################
+## @brief Memory Page information structure
+## 
+## @details
+##     - An array of these structures is returned by
+##       ::zesDeviceGetMemoryPageOfflineStateExt, one element per memory page.
+class zes_device_page_info_ext_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("pageAddress", c_uint64),                                      ## [out] Address of the memory page
+        ("pageSize", c_uint64),                                         ## [out] Size of the page in bytes
+        ("pageStatus", zes_device_page_status_ext_t),                   ## [out] Offline status of the memory page.
+        ("pageOfflineCause", zes_device_page_offline_cause_ext_t)       ## [out] Cause for which the memory page was offlined.
+                                                                        ## ::ZES_DEVICE_PAGE_OFFLINE_CAUSE_EXT_UNKNOWN indicates that the cause
+                                                                        ## could not be determined.
+    ]
+
+###############################################################################
+## @brief Memory Page Offline Properties structure
+## 
+## @details
+##     - This structure can be passed as an extension structure to
+##       ::zesDeviceGetProperties via pNext member
+##     - Returns properties related to memory page offline feature
+class zes_device_page_offline_ext_properties_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("maxLimitOfflinePages", c_uint64)                              ## [out] Maximum number of pages that can be offlined. Returns 0 if page
+                                                                        ## offline is not supported.
+    ]
+
+###############################################################################
+## @brief Device RAS CPER On Query Extension Name
+ZES_DEVICE_RAS_CPER_ON_QUERY_EXT_NAME = "ZES_extension_device_ras_cper_on_query"
+
+###############################################################################
+## @brief Device RAS CPER On Query Extension Version(s)
+class zes_device_ras_cper_on_query_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class zes_device_ras_cper_on_query_ext_version_t(c_int):
+    def __str__(self):
+        return str(zes_device_ras_cper_on_query_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief Memory Critical Temperature Extension Name
+ZES_MEM_CRITICAL_TEMP_EXT_NAME = "ZES_extension_mem_critical_temp"
+
+###############################################################################
+## @brief Memory Critical Temperature Extension Version(s)
+class zes_mem_critical_temp_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class zes_mem_critical_temp_ext_version_t(c_int):
+    def __str__(self):
+        return str(zes_mem_critical_temp_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief Critical temperature properties of a memory module
+## 
+## @details
+##     - This structure may be returned from ::zesMemoryGetProperties via the
+##       `pNext` member of ::zes_mem_properties_t.
+class zes_mem_critical_temp_ext_properties_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in,out][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("criticalTemperature", c_double)                               ## [out] Critical temperature of the memory module in degrees Celsius.
+                                                                        ## When the memory temperature reaches this value, the hardware throttles
+                                                                        ## the memory to reduce its temperature. A value of 0 indicates that the
+                                                                        ## critical temperature is not known.
+    ]
+
+###############################################################################
+## @brief Memory Host Visible State Extension Name
+ZES_MEM_HOST_VISIBLE_STATE_EXT_NAME = "ZES_extension_mem_host_visible_state"
+
+###############################################################################
+## @brief Memory Host Visible State Extension Version(s)
+class zes_mem_host_visible_state_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class zes_mem_host_visible_state_ext_version_t(c_int):
+    def __str__(self):
+        return str(zes_mem_host_visible_state_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief Host visible state of a memory module
+## 
+## @details
+##     - This structure may be returned from ::zesMemoryGetState via the
+##       `pNext` member of ::zes_mem_state_t.
+##     - The host visible portion of a memory module may be smaller than the
+##       `physicalSize` member of ::zes_mem_properties_t, for example when the
+##       host can map only part of the device local memory.
+##     - The free host visible memory is `hostVisibleSize` - `hostVisibleUsed`.
+##     - Both members are 0 for memory modules that are not device local
+##       memory, and when the implementation cannot report them.
+##     - `hostVisibleUsed` is 0 if the implementation can report
+##       `hostVisibleSize` but not the memory in use.
+class zes_mem_host_visible_ext_state_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("hostVisibleSize", c_uint64),                                  ## [out] size in bytes of the portion of the memory module that the host
+                                                                        ## can access directly.
+        ("hostVisibleUsed", c_uint64)                                   ## [out] estimate in bytes of the host visible portion of the memory
+                                                                        ## module that is currently in use.
+    ]
+
+###############################################################################
+## @brief PCI Configuration State Extension Name
+ZES_PCI_CONFIG_EXT_NAME = "ZES_extension_pci_config"
+
+###############################################################################
+## @brief PCI Configuration State Extension Version(s)
+class zes_pci_config_ext_version_v(IntEnum):
+    _1_0 = ZE_MAKE_VERSION( 1, 0 )                                          ## version 1.0
+    CURRENT = ZE_MAKE_VERSION( 1, 0 )                                       ## latest known version
+
+class zes_pci_config_ext_version_t(c_int):
+    def __str__(self):
+        return str(zes_pci_config_ext_version_v(self.value))
+
+
+###############################################################################
+## @brief PCI Express parity error counters and link training state of the
+##        device.
+## 
+## @details
+##     - This structure may be passed to ::zesDevicePciGetState via the `pNext`
+##       member of ::zes_pci_state_t.
+##     - If the driver does not report ::ZES_PCI_CONFIG_EXT_NAME, the structure
+##       is not modified.
+class zes_pci_config_ext_state_t(Structure):
+    _fields_ = [
+        ("stype", zes_structure_type_t),                                ## [in] type of this structure
+        ("pNext", c_void_p),                                            ## [in][optional] must be null or a pointer to an extension-specific
+                                                                        ## structure (i.e. contains stype and pNext).
+        ("dsCommandParityErrors", c_uint32),                            ## [out] The number of command parity errors detected in the downstream
+                                                                        ## direction.
+        ("dsDataParityErrors", c_uint32),                               ## [out] The number of data parity errors detected in the downstream
+                                                                        ## direction.
+        ("usCommandParityErrors", c_uint32),                            ## [out] The number of command parity errors detected in the upstream
+                                                                        ## direction.
+        ("usDataParityErrors", c_uint32),                               ## [out] The number of data parity errors detected in the upstream
+                                                                        ## direction.
+        ("linkPresentState", c_uint32)                                  ## [out] The current LTSSM (Link Training and Status State Machine) state
+                                                                        ## of the link.
+    ]
+
+###############################################################################
 __use_win_types = "Windows" == platform.uname()[0]
 
 ###############################################################################
@@ -3732,6 +4030,34 @@ if __use_win_types:
 else:
     _zesDeviceSetHealthStatusExt_t = CFUNCTYPE( ze_result_t, zes_device_handle_t, zes_device_health_status_ext_t )
 
+###############################################################################
+## @brief Function-pointer for zesDeviceGetPowerEventReasonExt
+if __use_win_types:
+    _zesDeviceGetPowerEventReasonExt_t = WINFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(zes_device_power_event_reason_ext_t) )
+else:
+    _zesDeviceGetPowerEventReasonExt_t = CFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(zes_device_power_event_reason_ext_t) )
+
+###############################################################################
+## @brief Function-pointer for zesDeviceGetMemoryPageOfflineStateExt
+if __use_win_types:
+    _zesDeviceGetMemoryPageOfflineStateExt_t = WINFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(c_uint64), POINTER(zes_device_page_info_ext_t) )
+else:
+    _zesDeviceGetMemoryPageOfflineStateExt_t = CFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(c_uint64), POINTER(zes_device_page_info_ext_t) )
+
+###############################################################################
+## @brief Function-pointer for zesDeviceRasGetCperOnQueryExt
+if __use_win_types:
+    _zesDeviceRasGetCperOnQueryExt_t = WINFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(ze_bool_t) )
+else:
+    _zesDeviceRasGetCperOnQueryExt_t = CFUNCTYPE( ze_result_t, zes_device_handle_t, POINTER(ze_bool_t) )
+
+###############################################################################
+## @brief Function-pointer for zesDeviceRasSetCperOnQueryExt
+if __use_win_types:
+    _zesDeviceRasSetCperOnQueryExt_t = WINFUNCTYPE( ze_result_t, zes_device_handle_t, ze_bool_t )
+else:
+    _zesDeviceRasSetCperOnQueryExt_t = CFUNCTYPE( ze_result_t, zes_device_handle_t, ze_bool_t )
+
 
 ###############################################################################
 ## @brief Table of Device functions pointers
@@ -3776,7 +4102,11 @@ class _zes_device_dditable_t(Structure):
         ("pfnResetExt", c_void_p),                                      ## _zesDeviceResetExt_t
         ("pfnPciLinkSpeedUpdateExt", c_void_p),                         ## _zesDevicePciLinkSpeedUpdateExt_t
         ("pfnGetHealthStatusExt", c_void_p),                            ## _zesDeviceGetHealthStatusExt_t
-        ("pfnSetHealthStatusExt", c_void_p)                             ## _zesDeviceSetHealthStatusExt_t
+        ("pfnSetHealthStatusExt", c_void_p),                            ## _zesDeviceSetHealthStatusExt_t
+        ("pfnGetPowerEventReasonExt", c_void_p),                        ## _zesDeviceGetPowerEventReasonExt_t
+        ("pfnGetMemoryPageOfflineStateExt", c_void_p),                  ## _zesDeviceGetMemoryPageOfflineStateExt_t
+        ("pfnRasGetCperOnQueryExt", c_void_p),                          ## _zesDeviceRasGetCperOnQueryExt_t
+        ("pfnRasSetCperOnQueryExt", c_void_p)                           ## _zesDeviceRasSetCperOnQueryExt_t
     ]
 
 ###############################################################################
@@ -4484,6 +4814,20 @@ if __use_win_types:
 else:
     _zesMemoryGetBandwidth_t = CFUNCTYPE( ze_result_t, zes_mem_handle_t, POINTER(zes_mem_bandwidth_t) )
 
+###############################################################################
+## @brief Function-pointer for zesMemoryBandwidthSampleGet
+if __use_win_types:
+    _zesMemoryBandwidthSampleGet_t = WINFUNCTYPE( ze_result_t, zes_mem_handle_t, c_size_t, c_void_p )
+else:
+    _zesMemoryBandwidthSampleGet_t = CFUNCTYPE( ze_result_t, zes_mem_handle_t, c_size_t, c_void_p )
+
+###############################################################################
+## @brief Function-pointer for zesMemoryBandwidthSampleCalculate
+if __use_win_types:
+    _zesMemoryBandwidthSampleCalculate_t = WINFUNCTYPE( ze_result_t, zes_mem_handle_t, c_size_t, c_void_p, c_void_p, POINTER(zes_mem_bandwidth_sample_result_t) )
+else:
+    _zesMemoryBandwidthSampleCalculate_t = CFUNCTYPE( ze_result_t, zes_mem_handle_t, c_size_t, c_void_p, c_void_p, POINTER(zes_mem_bandwidth_sample_result_t) )
+
 
 ###############################################################################
 ## @brief Table of Memory functions pointers
@@ -4491,7 +4835,9 @@ class _zes_memory_dditable_t(Structure):
     _fields_ = [
         ("pfnGetProperties", c_void_p),                                 ## _zesMemoryGetProperties_t
         ("pfnGetState", c_void_p),                                      ## _zesMemoryGetState_t
-        ("pfnGetBandwidth", c_void_p)                                   ## _zesMemoryGetBandwidth_t
+        ("pfnGetBandwidth", c_void_p),                                  ## _zesMemoryGetBandwidth_t
+        ("pfnBandwidthSampleGet", c_void_p),                            ## _zesMemoryBandwidthSampleGet_t
+        ("pfnBandwidthSampleCalculate", c_void_p)                       ## _zesMemoryBandwidthSampleCalculate_t
     ]
 
 ###############################################################################
@@ -5137,6 +5483,10 @@ class ZES_DDI:
         self.zesDevicePciLinkSpeedUpdateExt = _zesDevicePciLinkSpeedUpdateExt_t(self.__dditable.Device.pfnPciLinkSpeedUpdateExt)
         self.zesDeviceGetHealthStatusExt = _zesDeviceGetHealthStatusExt_t(self.__dditable.Device.pfnGetHealthStatusExt)
         self.zesDeviceSetHealthStatusExt = _zesDeviceSetHealthStatusExt_t(self.__dditable.Device.pfnSetHealthStatusExt)
+        self.zesDeviceGetPowerEventReasonExt = _zesDeviceGetPowerEventReasonExt_t(self.__dditable.Device.pfnGetPowerEventReasonExt)
+        self.zesDeviceGetMemoryPageOfflineStateExt = _zesDeviceGetMemoryPageOfflineStateExt_t(self.__dditable.Device.pfnGetMemoryPageOfflineStateExt)
+        self.zesDeviceRasGetCperOnQueryExt = _zesDeviceRasGetCperOnQueryExt_t(self.__dditable.Device.pfnRasGetCperOnQueryExt)
+        self.zesDeviceRasSetCperOnQueryExt = _zesDeviceRasSetCperOnQueryExt_t(self.__dditable.Device.pfnRasSetCperOnQueryExt)
 
         # call driver to get function pointers
         _DeviceExp = _zes_device_exp_dditable_t()
@@ -5332,6 +5682,8 @@ class ZES_DDI:
         self.zesMemoryGetProperties = _zesMemoryGetProperties_t(self.__dditable.Memory.pfnGetProperties)
         self.zesMemoryGetState = _zesMemoryGetState_t(self.__dditable.Memory.pfnGetState)
         self.zesMemoryGetBandwidth = _zesMemoryGetBandwidth_t(self.__dditable.Memory.pfnGetBandwidth)
+        self.zesMemoryBandwidthSampleGet = _zesMemoryBandwidthSampleGet_t(self.__dditable.Memory.pfnBandwidthSampleGet)
+        self.zesMemoryBandwidthSampleCalculate = _zesMemoryBandwidthSampleCalculate_t(self.__dditable.Memory.pfnBandwidthSampleCalculate)
 
         # call driver to get function pointers
         _FabricPort = _zes_fabric_port_dditable_t()

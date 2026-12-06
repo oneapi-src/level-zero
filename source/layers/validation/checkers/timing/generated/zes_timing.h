@@ -776,6 +776,22 @@ public:
         GlobalTimingState::getInstance().recordEnd("zesMemoryGetBandwidth");
         return ZE_RESULT_SUCCESS;
     }
+    virtual ze_result_t zesMemoryBandwidthSampleGetPrologue( zes_mem_handle_t hMemory, size_t sampleSize, void* pSample ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesMemoryBandwidthSampleGetEpilogue( zes_mem_handle_t hMemory, size_t sampleSize, void* pSample , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesMemoryBandwidthSampleGet");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesMemoryBandwidthSampleCalculatePrologue( zes_mem_handle_t hMemory, size_t sampleSize, const void* pSampleStart, const void* pSampleEnd, zes_mem_bandwidth_sample_result_t* pBandwidth ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesMemoryBandwidthSampleCalculateEpilogue( zes_mem_handle_t hMemory, size_t sampleSize, const void* pSampleStart, const void* pSampleEnd, zes_mem_bandwidth_sample_result_t* pBandwidth , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesMemoryBandwidthSampleCalculate");
+        return ZE_RESULT_SUCCESS;
+    }
     virtual ze_result_t zesDeviceEnumPerformanceFactorDomainsPrologue( zes_device_handle_t hDevice, uint32_t* pCount, zes_perf_handle_t* phPerf ) override {
         GlobalTimingState::getInstance().recordStart();
         return ZE_RESULT_SUCCESS;
@@ -1304,6 +1320,14 @@ public:
         GlobalTimingState::getInstance().recordEnd("zesDevicePciLinkSpeedUpdateExt");
         return ZE_RESULT_SUCCESS;
     }
+    virtual ze_result_t zesDeviceGetPowerEventReasonExtPrologue( zes_device_handle_t hDevice, zes_device_power_event_reason_ext_t* pReason ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceGetPowerEventReasonExtEpilogue( zes_device_handle_t hDevice, zes_device_power_event_reason_ext_t* pReason , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesDeviceGetPowerEventReasonExt");
+        return ZE_RESULT_SUCCESS;
+    }
     virtual ze_result_t zesDeviceGetHealthStatusExtPrologue( zes_device_handle_t hDevice, zes_device_health_status_ext_t* pHealth ) override {
         GlobalTimingState::getInstance().recordStart();
         return ZE_RESULT_SUCCESS;
@@ -1422,6 +1446,30 @@ public:
     }
     virtual ze_result_t zesDriverGetPciDevicePropertiesEpilogue( zes_driver_handle_t hDriver, uint32_t* pCount, zes_driver_pci_device_properties_t* pProperties , ze_result_t result) override {
         GlobalTimingState::getInstance().recordEnd("zesDriverGetPciDeviceProperties");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceGetMemoryPageOfflineStateExtPrologue( zes_device_handle_t hDevice, uint64_t* pCount, zes_device_page_info_ext_t* pPageInfo ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceGetMemoryPageOfflineStateExtEpilogue( zes_device_handle_t hDevice, uint64_t* pCount, zes_device_page_info_ext_t* pPageInfo , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesDeviceGetMemoryPageOfflineStateExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceRasGetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t* pEnabled ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceRasGetCperOnQueryExtEpilogue( zes_device_handle_t hDevice, ze_bool_t* pEnabled , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesDeviceRasGetCperOnQueryExt");
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceRasSetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t enable ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zesDeviceRasSetCperOnQueryExtEpilogue( zes_device_handle_t hDevice, ze_bool_t enable , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zesDeviceRasSetCperOnQueryExt");
         return ZE_RESULT_SUCCESS;
     }
 };

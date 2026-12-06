@@ -3155,6 +3155,72 @@ namespace loader_driver_ddi
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleGet
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleGet(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hMemory )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Memory == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnBandwidthSampleGet = dditable->Memory->pfnBandwidthSampleGet;
+        if( nullptr == pfnBandwidthSampleGet ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleCalculate
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleCalculate(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hMemory )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Memory == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnBandwidthSampleCalculate = dditable->Memory->pfnBandwidthSampleCalculate;
+        if( nullptr == pfnBandwidthSampleCalculate ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceEnumPerformanceFactorDomains
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceEnumPerformanceFactorDomains(
@@ -5427,6 +5493,37 @@ namespace loader_driver_ddi
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetPowerEventReasonExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetPowerEventReasonExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hDevice )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Device == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnGetPowerEventReasonExt = dditable->Device->pfnGetPowerEventReasonExt;
+        if( nullptr == pfnGetPowerEventReasonExt ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnGetPowerEventReasonExt( hDevice, pReason );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceGetHealthStatusExt
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceGetHealthStatusExt(
@@ -6005,6 +6102,112 @@ namespace loader_driver_ddi
         }
         // forward to device-driver
         result = pfnGetPciDeviceProperties( hDriver, pCount, pProperties );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetMemoryPageOfflineStateExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetMemoryPageOfflineStateExt(
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hDevice )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Device == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnGetMemoryPageOfflineStateExt = dditable->Device->pfnGetMemoryPageOfflineStateExt;
+        if( nullptr == pfnGetMemoryPageOfflineStateExt ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasGetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasGetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hDevice )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Device == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnRasGetCperOnQueryExt = dditable->Device->pfnRasGetCperOnQueryExt;
+        if( nullptr == pfnRasGetCperOnQueryExt ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasSetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasSetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // extract handle's function pointer table
+        auto dditable = reinterpret_cast<ze_handle_t*>( hDevice )->pSysman;
+        if (dditable->isValidFlag == 0)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        // Check that api version in the driver is supported by this version of the API
+        if (dditable->version < ZE_API_VERSION_1_22) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_VERSION;
+        }
+        // Check that the driver has the function pointer table init
+        if (dditable->Device == nullptr) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        auto pfnRasSetCperOnQueryExt = dditable->Device->pfnRasSetCperOnQueryExt;
+        if( nullptr == pfnRasSetCperOnQueryExt ) {
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+        }
+        // forward to device-driver
+        result = pfnRasSetCperOnQueryExt( hDevice, enable );
         return result;
     }
 

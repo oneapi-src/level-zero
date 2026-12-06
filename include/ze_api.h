@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  *
  * @file ze_api.h
- * @version v1.21-r1.21.26
+ * @version v1.22-r1.22.20
  *
  */
 #ifndef _ZE_API_H
@@ -436,6 +436,9 @@ typedef enum _ze_structure_type_t
     ZE_STRUCTURE_TYPE_INIT_DRIVER_PROPERTIES_EXT_DESC = 0x00020058,         ///< ::ze_init_driver_properties_ext_desc_t
     ZE_STRUCTURE_TYPE_COMMAND_VISIT_EXT_DESC = 0x00020059,                  ///< ::ze_command_visit_ext_desc_t
     ZE_STRUCTURE_TYPE_CONCRETE_VISITOR_EXT_DESC = 0x0002005A,               ///< ::ze_concrete_visitor_ext_desc_t
+    ZE_STRUCTURE_TYPE_DEVICE_IGCA_TARGET_EXT_PROPERTIES = 0x0002005B,       ///< ::ze_device_igca_target_ext_properties_t
+    ZE_STRUCTURE_TYPE_MODULE_IGCA_TARGET_EXT_PROPERTIES = 0x0002005C,       ///< ::ze_module_igca_target_ext_properties_t
+    ZE_STRUCTURE_TYPE_MODULE_COMPATIBILITY_PROPERTIES = 0x0002005D,         ///< ::ze_module_compatibility_properties_t
     ZE_STRUCTURE_TYPE_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_STRUCTURE_TYPE_* ENUMs
 
 } ze_structure_type_t;
@@ -790,6 +793,10 @@ typedef struct _ze_command_list_append_launch_kernel_param_cooperative_desc_t ze
 ///////////////////////////////////////////////////////////////////////////////
 /// @brief Forward-declare ze_module_properties_t
 typedef struct _ze_module_properties_t ze_module_properties_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Forward-declare ze_module_compatibility_properties_t
+typedef struct _ze_module_compatibility_properties_t ze_module_compatibility_properties_t;
 
 ///////////////////////////////////////////////////////////////////////////////
 /// @brief Forward-declare ze_kernel_desc_t
@@ -1327,6 +1334,14 @@ typedef struct _ze_mutable_global_offset_ext_desc_t ze_mutable_global_offset_ext
 /// @brief Forward-declare ze_mutable_graph_argument_ext_desc_t
 typedef struct _ze_mutable_graph_argument_ext_desc_t ze_mutable_graph_argument_ext_desc_t;
 
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Forward-declare ze_device_igca_target_ext_properties_t
+typedef struct _ze_device_igca_target_ext_properties_t ze_device_igca_target_ext_properties_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Forward-declare ze_module_igca_target_ext_properties_t
+typedef struct _ze_module_igca_target_ext_properties_t ze_module_igca_target_ext_properties_t;
+
 
 #if !defined(__GNUC__)
 #pragma endregion
@@ -1575,7 +1590,8 @@ typedef enum _ze_api_version_t
     ZE_API_VERSION_1_19 = ZE_MAKE_VERSION( 1, 19 ),                         ///< version 1.19
     ZE_API_VERSION_1_20 = ZE_MAKE_VERSION( 1, 20 ),                         ///< version 1.20
     ZE_API_VERSION_1_21 = ZE_MAKE_VERSION( 1, 21 ),                         ///< version 1.21
-    ZE_API_VERSION_CURRENT = ZE_MAKE_VERSION( 1, 21 ),                      ///< latest known version
+    ZE_API_VERSION_1_22 = ZE_MAKE_VERSION( 1, 22 ),                         ///< version 1.22
+    ZE_API_VERSION_CURRENT = ZE_MAKE_VERSION( 1, 22 ),                      ///< latest known version
     ZE_API_VERSION_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_API_VERSION_* ENUMs
 
 } ze_api_version_t;
@@ -1583,7 +1599,7 @@ typedef enum _ze_api_version_t
 ///////////////////////////////////////////////////////////////////////////////
 #ifndef ZE_API_VERSION_CURRENT_M
 /// @brief Current API version as a macro
-#define ZE_API_VERSION_CURRENT_M  ZE_MAKE_VERSION( 1, 21 )
+#define ZE_API_VERSION_CURRENT_M  ZE_MAKE_VERSION( 1, 22 )
 #endif // ZE_API_VERSION_CURRENT_M
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -8143,6 +8159,13 @@ typedef enum _ze_ipc_memory_flag_t
 ///     - After the handle is successfully opened, the returned pointer may be
 ///       accessed by `hDevice` and by any other device of the importing process
 ///       that has P2P connectivity to the exporting device.
+///     - With implicit residency management, on a device other than `hDevice`,
+///       the driver makes the opened memory resident only for pointers passed
+///       to an append operation or set by
+///       ::zeCommandListUpdateMutableCommandsExt, such as a kernel argument or
+///       a copy operand. For indirect access from such a device, the
+///       application must call ::zeContextMakeMemoryResident with that device
+///       before the access.
 ///     - When the IPC handle was originally created from a physical memory
 ///       object (directly via a mapped virtual address), opening the handle
 ///       assigns a new virtual address in the importing process that maps to
@@ -8973,11 +8996,104 @@ zeModuleGetDeviceHandle(
     );
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Result of module compatibility check
+typedef enum _ze_module_compatibility_result_t
+{
+    ZE_MODULE_COMPATIBILITY_RESULT_COMPATIBLE = 0,                          ///< module is compatible with the device
+    ZE_MODULE_COMPATIBILITY_RESULT_INCOMPATIBLE = 1,                        ///< module is not compatible with the device
+    ZE_MODULE_COMPATIBILITY_RESULT_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_MODULE_COMPATIBILITY_RESULT_* ENUMs
+
+} ze_module_compatibility_result_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Module compatibility properties
+/// 
+/// @details
+///     - This structure is returned from ::zeModuleCheckCompatibility.
+///     - Extension structures may be chained via `pNext` to return additional
+///       properties of the module.
+typedef struct _ze_module_compatibility_properties_t
+{
+    ze_structure_type_t stype;                                              ///< [in] type of this structure
+    void* pNext;                                                            ///< [in,out][optional] must be null or a pointer to an extension-specific
+                                                                            ///< structure (i.e. contains stype and pNext).
+    ze_module_compatibility_result_t result;                                ///< [out] result of the compatibility check
+
+} ze_module_compatibility_properties_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Checks whether a module is compatible with a device, without creating
+///        the module.
+/// 
+/// @details
+///     - Checks whether a module created by ::zeModuleCreate with the same
+///       hContext, hDevice and desc would be compatible with the device.
+///     - The module is neither compiled nor created.
+///     - ::ZE_RESULT_SUCCESS indicates that the compatibility check was
+///       performed; the result of the check is returned in
+///       pCompatibilityProperties->result.
+///     - If pCompatibilityProperties->result is
+///       ::ZE_MODULE_COMPATIBILITY_RESULT_COMPATIBLE, ::zeModuleCreate with the
+///       same arguments shall not fail due to an incompatibility between the
+///       module and the device. ::zeModuleCreate may still fail for other
+///       reasons, e.g. a module build failure or insufficient memory.
+///     - If pCompatibilityProperties->result is
+///       ::ZE_MODULE_COMPATIBILITY_RESULT_INCOMPATIBLE, ::zeModuleCreate with
+///       the same arguments shall fail.
+///     - desc->pBuildFlags is ignored.
+///     - desc->pConstants must be nullptr; the check describes the module
+///       without specialization constants.
+///     - If ::ze_module_program_exp_desc_t is chained to desc, the module is
+///       compatible only if all of its inputs are compatible with the device.
+///       Linking between the inputs is not checked.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function must be thread-safe.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hContext`
+///         + `nullptr == hDevice`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == desc`
+///         + `nullptr == desc->pInputModule`
+///         + `nullptr == pCompatibilityProperties`
+///     - ::ZE_RESULT_ERROR_INVALID_ENUMERATION
+///         + `::ZE_MODULE_FORMAT_OCLC < desc->format`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_ENUMERATION
+///     - ::ZE_RESULT_ERROR_INVALID_NATIVE_BINARY
+///         + the input module is malformed or of an unrecognized format
+///     - ::ZE_RESULT_ERROR_INVALID_SIZE
+///         + `0 == desc->inputSize`
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///         + `nullptr != desc->pConstants`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///         + an extension structure chained to pCompatibilityProperties is not supported
+ZE_APIEXPORT ze_result_t ZE_APICALL
+zeModuleCheckCompatibility(
+    ze_context_handle_t hContext,                                           ///< [in] handle of the context object
+    ze_device_handle_t hDevice,                                             ///< [in] handle of the device
+    const ze_module_desc_t* desc,                                           ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+    ze_module_compatibility_properties_t* pCompatibilityProperties          ///< [in,out] pointer to module compatibility properties
+    );
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Supported kernel creation flags
 typedef uint32_t ze_kernel_flags_t;
 typedef enum _ze_kernel_flag_t
 {
-    ZE_KERNEL_FLAG_FORCE_RESIDENCY = ZE_BIT(0),                             ///< force all device allocations to be resident during execution
+    ZE_KERNEL_FLAG_FORCE_RESIDENCY = ZE_BIT(0),                             ///< force all device allocations of the device that executes the kernel to
+                                                                            ///< be resident during execution
     ZE_KERNEL_FLAG_EXPLICIT_RESIDENCY = ZE_BIT(1),                          ///< application is responsible for all residency of device allocations.
                                                                             ///< driver may disable implicit residency management.
     ZE_KERNEL_FLAG_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_KERNEL_FLAG_* ENUMs
@@ -9271,7 +9387,11 @@ typedef enum _ze_kernel_indirect_access_flag_t
 {
     ZE_KERNEL_INDIRECT_ACCESS_FLAG_HOST = ZE_BIT(0),                        ///< Indicates that the kernel accesses host allocations indirectly.
     ZE_KERNEL_INDIRECT_ACCESS_FLAG_DEVICE = ZE_BIT(1),                      ///< Indicates that the kernel accesses device allocations indirectly.
+                                                                            ///< Allocations of another device are not made resident, even when this
+                                                                            ///< flag is set.
     ZE_KERNEL_INDIRECT_ACCESS_FLAG_SHARED = ZE_BIT(2),                      ///< Indicates that the kernel accesses shared allocations indirectly.
+                                                                            ///< Allocations of another device are not made resident, even when this
+                                                                            ///< flag is set.
     ZE_KERNEL_INDIRECT_ACCESS_FLAG_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_KERNEL_INDIRECT_ACCESS_FLAG_* ENUMs
 
 } ze_kernel_indirect_access_flag_t;
@@ -9283,6 +9403,11 @@ typedef enum _ze_kernel_indirect_access_flag_t
 ///     - The application should specify which allocations will be indirectly
 ///       accessed by the kernel to allow driver to optimize which allocations
 ///       are made resident
+///     - Indirect access flags do not make device and shared allocations of
+///       another device resident, including memory opened with
+///       ::zeMemOpenIpcHandle on another device. For indirect access to such an
+///       allocation, the application must call ::zeContextMakeMemoryResident
+///       with the device that executes the kernel.
 ///     - This function may **not** be called from simultaneous threads with the
 ///       same Kernel handle.
 ///     - The implementation of this function should be lock-free.
@@ -19751,6 +19876,105 @@ zeCommandListUpdateMutableCommandKernelsExt(
     ze_kernel_handle_t* phKernels                                           ///< [in][range(0, numKernels)] handle of the kernel for a command
                                                                             ///< identifier to switch to
     );
+
+#if !defined(__GNUC__)
+#pragma endregion
+#endif
+// Intel 'oneAPI' Level-Zero Extension APIs for IGCA Target
+#if !defined(__GNUC__)
+#pragma region igcaTarget
+#endif
+///////////////////////////////////////////////////////////////////////////////
+#ifndef ZE_IGCA_TARGET_EXT_NAME
+/// @brief IGCA Target Extension Name
+#define ZE_IGCA_TARGET_EXT_NAME  "ZE_extension_igca_target"
+#endif // ZE_IGCA_TARGET_EXT_NAME
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief IGCA Target Extension Version(s)
+typedef enum _ze_igca_target_ext_version_t
+{
+    ZE_IGCA_TARGET_EXT_VERSION_1_0 = ZE_MAKE_VERSION( 1, 0 ),               ///< version 1.0
+    ZE_IGCA_TARGET_EXT_VERSION_CURRENT = ZE_MAKE_VERSION( 1, 0 ),           ///< latest known version
+    ZE_IGCA_TARGET_EXT_VERSION_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_IGCA_TARGET_EXT_VERSION_* ENUMs
+
+} ze_igca_target_ext_version_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Supported IGCA feature set flags
+/// 
+/// @details
+///     - Used to report the IGCA feature sets of both a device and a module.
+///     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT indicates that the module uses
+///       features specific to its IGCA target. Such a module is not backward
+///       compatible with any other IGCA target and may only be used on a device
+///       reporting the same `target`.
+///     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is only reported by
+///       ::zeModuleGetProperties, via ::ze_module_igca_target_ext_properties_t;
+///       it is never reported by ::zeDeviceGetModuleProperties.
+typedef uint32_t ze_igca_feature_set_ext_flags_t;
+typedef enum _ze_igca_feature_set_ext_flag_t
+{
+    ZE_IGCA_FEATURE_SET_EXT_FLAG_COMPUTE = ZE_BIT(0),                       ///< IGCA compute (datacenter graphics) feature set
+    ZE_IGCA_FEATURE_SET_EXT_FLAG_RENDER = ZE_BIT(1),                        ///< IGCA render (client graphics) feature set
+    ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT = ZE_BIT(2),                         ///< Exact IGCA target. Only reported by ::zeModuleGetProperties.
+    ZE_IGCA_FEATURE_SET_EXT_FLAG_FORCE_UINT32 = 0x7fffffff ///< Value marking end of ZE_IGCA_FEATURE_SET_EXT_FLAG_* ENUMs
+
+} ze_igca_feature_set_ext_flag_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Device IGCA target properties queried using
+///        ::zeDeviceGetModuleProperties
+/// 
+/// @details
+///     - This structure may be returned from ::zeDeviceGetModuleProperties, via
+///       the `pNext` member of ::ze_device_module_properties_t.
+///     - The IGCA target identifies the set of device code features supported
+///       by the device. A higher `target` value denotes a newer IGCA target,
+///       which is backward compatible with all lower IGCA targets.
+///     - A device may support zero or more IGCA feature sets, therefore
+///       `featureSets` is a bitmask. A device that reports 0 supports only the
+///       core IGCA features.
+///     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is never set in `featureSets`.
+typedef struct _ze_device_igca_target_ext_properties_t
+{
+    ze_structure_type_t stype;                                              ///< [in] type of this structure
+    void* pNext;                                                            ///< [in,out][optional] must be null or a pointer to an extension-specific
+                                                                            ///< structure (i.e. contains stype and pNext).
+    uint32_t target;                                                        ///< [out] Numeric IGCA target supported by the device
+    ze_igca_feature_set_ext_flags_t featureSets;                            ///< [out] 0 (none) or a valid combination of
+                                                                            ///< ::ze_igca_feature_set_ext_flag_t indicating the IGCA feature sets
+                                                                            ///< supported by the device
+
+} ze_device_igca_target_ext_properties_t;
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Module IGCA target properties queried using ::zeModuleGetProperties
+/// 
+/// @details
+///     - This structure may be returned from ::zeModuleGetProperties, via the
+///       `pNext` member of ::ze_module_properties_t.
+///     - `target` and `featureSets` report the IGCA target of the compiled
+///       binary.
+///     - The reported IGCA target may differ from the IGCA target of the device
+///       reported by ::ze_device_igca_target_ext_properties_t, since the driver
+///       may compile the module from an IL module with a compatible but not
+///       identical IGCA target.
+///     - ::ZE_IGCA_FEATURE_SET_EXT_FLAG_EXACT is set in `featureSets` if the
+///       module uses features specific to its IGCA target.
+///     - If the module has no IGCA target, both `target` and `featureSets` are
+///       set to 0.
+typedef struct _ze_module_igca_target_ext_properties_t
+{
+    ze_structure_type_t stype;                                              ///< [in] type of this structure
+    void* pNext;                                                            ///< [in,out][optional] must be null or a pointer to an extension-specific
+                                                                            ///< structure (i.e. contains stype and pNext).
+    uint32_t target;                                                        ///< [out] Numeric IGCA target of the module
+    ze_igca_feature_set_ext_flags_t featureSets;                            ///< [out] 0 (none) or a valid combination of
+                                                                            ///< ::ze_igca_feature_set_ext_flag_t indicating the IGCA feature sets of
+                                                                            ///< the module's IGCA target
+
+} ze_module_igca_target_ext_properties_t;
 
 #if !defined(__GNUC__)
 #pragma endregion

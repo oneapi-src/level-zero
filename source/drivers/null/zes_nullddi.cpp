@@ -2883,6 +2883,64 @@ namespace driver
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleGet
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleGet(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnBandwidthSampleGet = context.zesDdiTable.Memory.pfnBandwidthSampleGet;
+        if( nullptr != pfnBandwidthSampleGet )
+        {
+            result = pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesMemoryBandwidthSampleGet", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleCalculate
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleCalculate(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnBandwidthSampleCalculate = context.zesDdiTable.Memory.pfnBandwidthSampleCalculate;
+        if( nullptr != pfnBandwidthSampleCalculate )
+        {
+            result = pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesMemoryBandwidthSampleCalculate", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceEnumPerformanceFactorDomains
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceEnumPerformanceFactorDomains(
@@ -4922,6 +4980,33 @@ namespace driver
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetPowerEventReasonExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetPowerEventReasonExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnGetPowerEventReasonExt = context.zesDdiTable.Device.pfnGetPowerEventReasonExt;
+        if( nullptr != pfnGetPowerEventReasonExt )
+        {
+            result = pfnGetPowerEventReasonExt( hDevice, pReason );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesDeviceGetPowerEventReasonExt", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceGetHealthStatusExt
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceGetHealthStatusExt(
@@ -5452,6 +5537,100 @@ namespace driver
         return result;
     }
 
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetMemoryPageOfflineStateExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetMemoryPageOfflineStateExt(
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnGetMemoryPageOfflineStateExt = context.zesDdiTable.Device.pfnGetMemoryPageOfflineStateExt;
+        if( nullptr != pfnGetMemoryPageOfflineStateExt )
+        {
+            result = pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesDeviceGetMemoryPageOfflineStateExt", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasGetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasGetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnRasGetCperOnQueryExt = context.zesDdiTable.Device.pfnRasGetCperOnQueryExt;
+        if( nullptr != pfnRasGetCperOnQueryExt )
+        {
+            result = pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesDeviceRasGetCperOnQueryExt", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasSetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasSetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+
+        // if the driver has created a custom function, then call it instead of using the generic path
+        auto pfnRasSetCperOnQueryExt = context.zesDdiTable.Device.pfnRasSetCperOnQueryExt;
+        if( nullptr != pfnRasSetCperOnQueryExt )
+        {
+            result = pfnRasSetCperOnQueryExt( hDevice, enable );
+        }
+        else
+        {
+            // generic implementation
+        }
+        
+        char *env_str = context.setenv_var_with_driver_id("zesDeviceRasSetCperOnQueryExt", ZEL_NULL_DRIVER_ID);
+        context.env_vars.push_back(env_str);
+
+        return result;
+    }
+
 } // namespace driver
 
 #if defined(__cplusplus)
@@ -5619,6 +5798,22 @@ zesGetDeviceProcAddrTable(
 
     if (version >= ZE_API_VERSION_1_18) {
     pDdiTable->pfnSetHealthStatusExt                     = driver::zesDeviceSetHealthStatusExt;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnGetPowerEventReasonExt                 = driver::zesDeviceGetPowerEventReasonExt;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnGetMemoryPageOfflineStateExt           = driver::zesDeviceGetMemoryPageOfflineStateExt;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnRasGetCperOnQueryExt                   = driver::zesDeviceRasGetCperOnQueryExt;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnRasSetCperOnQueryExt                   = driver::zesDeviceRasSetCperOnQueryExt;
     }
 
     if (version >= ZE_API_VERSION_1_4) {
@@ -6227,6 +6422,14 @@ zesGetMemoryProcAddrTable(
 
     if (version >= ZE_API_VERSION_1_0) {
     pDdiTable->pfnGetBandwidth                           = driver::zesMemoryGetBandwidth;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnBandwidthSampleGet                     = driver::zesMemoryBandwidthSampleGet;
+    }
+
+    if (version >= ZE_API_VERSION_1_22) {
+    pDdiTable->pfnBandwidthSampleCalculate               = driver::zesMemoryBandwidthSampleCalculate;
     }
 
     return result;

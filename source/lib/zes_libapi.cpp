@@ -495,6 +495,9 @@ zesDeviceGet(
 ///     - To get the SOC unique ID of the device, the application may pass
 ///       ::zes_device_soc_uid_ext_properties_t in the pNext chain of
 ///       pProperties.
+///     - To get the memory page offline properties of the device, the
+///       application may pass ::zes_device_page_offline_ext_properties_t in the
+///       pNext chain of pProperties.
 /// 
 /// @returns
 ///     - ::ZE_RESULT_SUCCESS
@@ -2764,7 +2767,7 @@ zesEngineGetActivity(
 ///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
 ///         + `nullptr == hDevice`
 ///     - ::ZE_RESULT_ERROR_INVALID_ENUMERATION
-///         + `0x1ffff < events`
+///         + `0x3ffff < events`
 ///     - ::ZE_RESULT_ERROR_UNSUPPORTED_ENUMERATION
 ze_result_t ZE_APICALL
 zesDeviceEventRegister(
@@ -2992,7 +2995,7 @@ zesDriverEventListenEx(
 ///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
 ///         + `nullptr == hDriver`
 ///     - ::ZE_RESULT_ERROR_INVALID_ENUMERATION
-///         + `0x1ffff < events`
+///         + `0x3ffff < events`
 ///         + `events` contains a flag which is not a driver scoped event.
 ///     - ::ZE_RESULT_ERROR_UNSUPPORTED_ENUMERATION
 ///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
@@ -6140,6 +6143,150 @@ zesMemoryGetBandwidth(
     }
 
     return pfnGetBandwidth( hMemory, pBandwidth );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Take a memory bandwidth sample of a memory module
+/// 
+/// @details
+///     - The sample holds the raw bandwidth counters of the memory module and
+///       the time at which they were read. Its content is opaque to the
+///       application.
+///     - Pass two samples to ::zesMemoryBandwidthSampleCalculate to get the
+///       bandwidth between them.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function should be lock-free.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hMemory`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == pSample`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///         + The memory module does not support memory bandwidth samples.
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///         + The bandwidth counters could not be read.
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///         + User does not have permissions to query this telemetry.
+///     - ::ZE_RESULT_ERROR_INVALID_SIZE
+///         + The buffer size passed in `sampleSize` is smaller than the `sampleSize` member of ::zes_mem_bandwidth_sample_properties_t.
+ze_result_t ZE_APICALL
+zesMemoryBandwidthSampleGet(
+    zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+    size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+    void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnMemoryBandwidthSampleGet_t pfnBandwidthSampleGet = [] {
+        return ze_lib::context->zesDdiTable.load()->Memory.pfnBandwidthSampleGet;
+    }();
+    if (nullptr == pfnBandwidthSampleGet) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnBandwidthSampleGet = ze_lib::context->zesDdiTable.load()->Memory.pfnBandwidthSampleGet;
+    if( nullptr == pfnBandwidthSampleGet ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Compute the memory bandwidth between two memory bandwidth samples
+/// 
+/// @details
+///     - Both samples must be taken with ::zesMemoryBandwidthSampleGet from the
+///       same memory module, `pSampleStart` before `pSampleEnd`.
+///     - The samples must be taken no more than `maxSampleIntervalUs` apart,
+///       and should be taken at least `minSampleIntervalUs` apart, see
+///       ::zes_mem_bandwidth_sample_properties_t.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function should be lock-free.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hMemory`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == pSampleStart`
+///         + `nullptr == pSampleEnd`
+///         + `nullptr == pBandwidth`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///         + The memory module does not support memory bandwidth samples.
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///         + A sample was not taken with ::zesMemoryBandwidthSampleGet for this memory module, or `pSampleEnd` was not taken after `pSampleStart`.
+///         + The samples were taken more than `maxSampleIntervalUs` apart.
+///     - ::ZE_RESULT_ERROR_INVALID_SIZE
+///         + The buffer size passed in `sampleSize` is smaller than the `sampleSize` member of ::zes_mem_bandwidth_sample_properties_t.
+ze_result_t ZE_APICALL
+zesMemoryBandwidthSampleCalculate(
+    zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+    size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+    const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+    const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+    zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnMemoryBandwidthSampleCalculate_t pfnBandwidthSampleCalculate = [] {
+        return ze_lib::context->zesDdiTable.load()->Memory.pfnBandwidthSampleCalculate;
+    }();
+    if (nullptr == pfnBandwidthSampleCalculate) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnBandwidthSampleCalculate = ze_lib::context->zesDdiTable.load()->Memory.pfnBandwidthSampleCalculate;
+    if( nullptr == pfnBandwidthSampleCalculate ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
     #endif
 }
 
@@ -10460,6 +10607,70 @@ zesDevicePciLinkSpeedUpdateExt(
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Get the reason(s) for the device's pending power event
+/// 
+/// @details
+///     - If no power event is pending, or the platform cannot attribute a
+///       cause, then ::ZE_RESULT_SUCCESS is returned with `pReason->reasons`
+///       set to 0.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function should be lock-free.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hDevice`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == pReason`
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///         + The platform does not support reporting the reason for a power event.
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///         + User does not have permissions to query the reason for a power event.
+ze_result_t ZE_APICALL
+zesDeviceGetPowerEventReasonExt(
+    zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+    zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnDeviceGetPowerEventReasonExt_t pfnGetPowerEventReasonExt = [] {
+        return ze_lib::context->zesDdiTable.load()->Device.pfnGetPowerEventReasonExt;
+    }();
+    if (nullptr == pfnGetPowerEventReasonExt) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnGetPowerEventReasonExt( hDevice, pReason );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnGetPowerEventReasonExt = ze_lib::context->zesDdiTable.load()->Device.pfnGetPowerEventReasonExt;
+    if( nullptr == pfnGetPowerEventReasonExt ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnGetPowerEventReasonExt( hDevice, pReason );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Get device health status
 /// 
 /// @details
@@ -11568,6 +11779,208 @@ zesDriverGetPciDeviceProperties(
     }
 
     return pfnGetPciDeviceProperties( hDriver, pCount, pProperties );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Get memory page offline state
+/// 
+/// @details
+///     - This function retrieves information about the memory pages that are
+///       offline or pending offline.
+///     - The offline status of each page is reported in `pageStatus`, and the
+///       cause for which it was offlined in `pageOfflineCause`, of the
+///       corresponding ::zes_device_page_info_ext_t element. The application
+///       filters the returned pages on those members.
+///     - The order in which the pages are returned is implementation specific
+///       and is not guaranteed to be stable across calls.
+///     - The application may call this function from simultaneous threads.
+///     - The implementation of this function should be lock-free.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hDevice`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == pCount`
+ze_result_t ZE_APICALL
+zesDeviceGetMemoryPageOfflineStateExt(
+    zes_device_handle_t hDevice,                    ///< [in] handle of the device
+    uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                    ///< if *pCount is zero, then the driver shall update the value with the
+                                                    ///< total number of memory pages that are offline or pending offline.
+                                                    ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                    ///< memory pages.
+                                                    ///< if *pCount is greater than the number of memory pages that are offline
+                                                    ///< or pending offline, then the driver shall update *pCount with the
+                                                    ///< total number of memory pages that are offline or pending offline.
+    zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                    ///< if *pCount is less than the number of memory pages that are offline or
+                                                    ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                    ///< Caller must initialize stype for each element in the array.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnDeviceGetMemoryPageOfflineStateExt_t pfnGetMemoryPageOfflineStateExt = [] {
+        return ze_lib::context->zesDdiTable.load()->Device.pfnGetMemoryPageOfflineStateExt;
+    }();
+    if (nullptr == pfnGetMemoryPageOfflineStateExt) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnGetMemoryPageOfflineStateExt = ze_lib::context->zesDdiTable.load()->Device.pfnGetMemoryPageOfflineStateExt;
+    if( nullptr == pfnGetMemoryPageOfflineStateExt ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Get whether a CPER log record is generated when a RAS error counter is
+///        queried
+/// 
+/// @details
+///     - The application may call this function from simultaneous threads.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hDevice`
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_POINTER
+///         + `nullptr == pEnabled`
+ze_result_t ZE_APICALL
+zesDeviceRasGetCperOnQueryExt(
+    zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+    ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                    ///< is queried.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnDeviceRasGetCperOnQueryExt_t pfnRasGetCperOnQueryExt = [] {
+        return ze_lib::context->zesDdiTable.load()->Device.pfnRasGetCperOnQueryExt;
+    }();
+    if (nullptr == pfnRasGetCperOnQueryExt) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnRasGetCperOnQueryExt = ze_lib::context->zesDdiTable.load()->Device.pfnRasGetCperOnQueryExt;
+    if( nullptr == pfnRasGetCperOnQueryExt ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Enable or disable the generation of a CPER log record when a RAS error
+///        counter is queried
+/// 
+/// @details
+///     - The application must not call this function from simultaneous threads
+///       with the same device handle.
+///     - The value set by this function stays set after the process that set it
+///       exits, and every process using the device sees the same value.
+///     - If multiple applications call this function, they will collide.
+///     - While enabled, RAS error counter queries from any process will
+///       generate CPER log records.
+/// 
+/// @returns
+///     - ::ZE_RESULT_SUCCESS
+///     - ::ZE_RESULT_ERROR_UNINITIALIZED
+///     - ::ZE_RESULT_ERROR_DEVICE_LOST
+///     - ::ZE_RESULT_ERROR_OUT_OF_HOST_MEMORY
+///     - ::ZE_RESULT_ERROR_OUT_OF_DEVICE_MEMORY
+///     - ::ZE_RESULT_ERROR_INVALID_ARGUMENT
+///     - ::ZE_RESULT_ERROR_UNSUPPORTED_FEATURE
+///     - ::ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE
+///     - ::ZE_RESULT_ERROR_INSUFFICIENT_PERMISSIONS
+///     - ::ZE_RESULT_ERROR_NOT_AVAILABLE
+///     - ::ZE_RESULT_ERROR_DEVICE_REQUIRES_RESET
+///     - ::ZE_RESULT_ERROR_DEVICE_IN_LOW_POWER_STATE
+///     - ::ZE_RESULT_ERROR_UNKNOWN
+///     - ::ZE_RESULT_ERROR_INVALID_NULL_HANDLE
+///         + `nullptr == hDevice`
+ze_result_t ZE_APICALL
+zesDeviceRasSetCperOnQueryExt(
+    zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+    ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                    ///< record when a RAS error counter is queried.
+    )
+{
+    #ifdef L0_STATIC_LOADER_BUILD
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+    static const zes_pfnDeviceRasSetCperOnQueryExt_t pfnRasSetCperOnQueryExt = [] {
+        return ze_lib::context->zesDdiTable.load()->Device.pfnRasSetCperOnQueryExt;
+    }();
+    if (nullptr == pfnRasSetCperOnQueryExt) {
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+    return pfnRasSetCperOnQueryExt( hDevice, enable );
+    #else
+    if(ze_lib::destruction) {
+        return ZE_RESULT_ERROR_UNINITIALIZED;
+    }
+
+    auto pfnRasSetCperOnQueryExt = ze_lib::context->zesDdiTable.load()->Device.pfnRasSetCperOnQueryExt;
+    if( nullptr == pfnRasSetCperOnQueryExt ) {
+        if(!ze_lib::context->isInitialized)
+            return ZE_RESULT_ERROR_UNINITIALIZED;
+        else
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+    }
+
+    return pfnRasSetCperOnQueryExt( hDevice, enable );
     #endif
 }
 

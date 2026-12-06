@@ -1144,6 +1144,20 @@ inline std::string to_string(const ze_module_properties_t& desc) {
     return to_string(&desc);
 }
 
+inline std::string to_string(const ze_module_compatibility_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", result=" << to_string(&desc->result);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const ze_module_compatibility_properties_t& desc) {
+    return to_string(&desc);
+}
+
 inline std::string to_string(const ze_kernel_desc_t* desc) {
     if (!desc) return "nullptr";
     std::ostringstream oss;
@@ -3296,6 +3310,36 @@ inline std::string to_string(const ze_mutable_graph_argument_ext_desc_t* desc) {
 }
 
 inline std::string to_string(const ze_mutable_graph_argument_ext_desc_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const ze_device_igca_target_ext_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", target=" << to_string(desc->target);
+    oss << ", featureSets=" << to_string(&desc->featureSets);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const ze_device_igca_target_ext_properties_t& desc) {
+    return to_string(&desc);
+}
+
+inline std::string to_string(const ze_module_igca_target_ext_properties_t* desc) {
+    if (!desc) return "nullptr";
+    std::ostringstream oss;
+    oss << "{";
+    oss << "stype=" << to_string(&desc->stype);
+    oss << ", target=" << to_string(desc->target);
+    oss << ", featureSets=" << to_string(&desc->featureSets);
+    oss << "}";
+    return oss.str();
+}
+
+inline std::string to_string(const ze_module_igca_target_ext_properties_t& desc) {
     return to_string(&desc);
 }
 

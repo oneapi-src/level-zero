@@ -4503,6 +4503,40 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleCheckCompatibility(
+        ze_result_t result,
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zeModuleCheckCompatibility(";
+        
+        
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        
+        oss << ", ";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        
+        oss << ", ";
+        oss << "desc=";
+        oss << loader::to_string(desc);
+        
+        oss << ", ";
+        oss << "pCompatibilityProperties=";
+        oss << loader::to_string(pCompatibilityProperties);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelCreate(
         ze_result_t result,
         ze_module_handle_t hModule,                     ///< [in] handle of the module
@@ -15426,6 +15460,50 @@ namespace validation_layer
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zeModuleCheckCompatibility
+    __zedlllocal ze_result_t ZE_APICALL
+    zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        )
+    {
+        context.logger->log_trace("zeModuleCheckCompatibility(hContext, hDevice, desc, pCompatibilityProperties)");
+
+        auto pfnCheckCompatibility = context.zeDdiTable.Module.pfnCheckCompatibility;
+
+        if( nullptr == pfnCheckCompatibility )
+            return logAndPropagateResult_zeModuleCheckCompatibility(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hContext, hDevice, desc, pCompatibilityProperties);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zeValidation->zeModuleCheckCompatibilityPrologue( hContext, hDevice, desc, pCompatibilityProperties );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeModuleCheckCompatibility(result, hContext, hDevice, desc, pCompatibilityProperties);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zeHandleLifetime.zeModuleCheckCompatibilityPrologue( hContext, hDevice, desc, pCompatibilityProperties );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeModuleCheckCompatibility(result, hContext, hDevice, desc, pCompatibilityProperties);
+        }
+
+        auto driver_result = pfnCheckCompatibility( hContext, hDevice, desc, pCompatibilityProperties );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zeValidation->zeModuleCheckCompatibilityEpilogue( hContext, hDevice, desc, pCompatibilityProperties ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeModuleCheckCompatibility(result, hContext, hDevice, desc, pCompatibilityProperties);
+        }
+
+        return logAndPropagateResult_zeModuleCheckCompatibility(driver_result, hContext, hDevice, desc, pCompatibilityProperties);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zeKernelCreate
     __zedlllocal ze_result_t ZE_APICALL
     zeKernelCreate(
@@ -23267,6 +23345,10 @@ zeGetModuleProcAddrTable(
     if (version >= ZE_API_VERSION_1_18) {
         dditable.pfnGetDeviceHandle                          = pDdiTable->pfnGetDeviceHandle;
         pDdiTable->pfnGetDeviceHandle                        = validation_layer::zeModuleGetDeviceHandle;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnCheckCompatibility                       = pDdiTable->pfnCheckCompatibility;
+        pDdiTable->pfnCheckCompatibility                     = validation_layer::zeModuleCheckCompatibility;
     }
     if (version >= ZE_API_VERSION_1_3) {
         dditable.pfnInspectLinkageExt                        = pDdiTable->pfnInspectLinkageExt;

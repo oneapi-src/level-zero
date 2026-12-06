@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  *
  * @file zes_ddi.h
- * @version v1.21-r1.21.26
+ * @version v1.22-r1.22.20
  *
  */
 #ifndef _ZES_DDI_H
@@ -360,6 +360,35 @@ typedef ze_result_t (ZE_APICALL *zes_pfnDeviceSetHealthStatusExt_t)(
     );
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesDeviceGetPowerEventReasonExt 
+typedef ze_result_t (ZE_APICALL *zes_pfnDeviceGetPowerEventReasonExt_t)(
+    zes_device_handle_t,
+    zes_device_power_event_reason_ext_t*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesDeviceGetMemoryPageOfflineStateExt 
+typedef ze_result_t (ZE_APICALL *zes_pfnDeviceGetMemoryPageOfflineStateExt_t)(
+    zes_device_handle_t,
+    uint64_t*,
+    zes_device_page_info_ext_t*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesDeviceRasGetCperOnQueryExt 
+typedef ze_result_t (ZE_APICALL *zes_pfnDeviceRasGetCperOnQueryExt_t)(
+    zes_device_handle_t,
+    ze_bool_t*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesDeviceRasSetCperOnQueryExt 
+typedef ze_result_t (ZE_APICALL *zes_pfnDeviceRasSetCperOnQueryExt_t)(
+    zes_device_handle_t,
+    ze_bool_t
+    );
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Table of Device functions pointers
 typedef struct _zes_device_dditable_t
 {
@@ -403,6 +432,10 @@ typedef struct _zes_device_dditable_t
     zes_pfnDevicePciLinkSpeedUpdateExt_t                        pfnPciLinkSpeedUpdateExt;
     zes_pfnDeviceGetHealthStatusExt_t                           pfnGetHealthStatusExt;
     zes_pfnDeviceSetHealthStatusExt_t                           pfnSetHealthStatusExt;
+    zes_pfnDeviceGetPowerEventReasonExt_t                       pfnGetPowerEventReasonExt;
+    zes_pfnDeviceGetMemoryPageOfflineStateExt_t                 pfnGetMemoryPageOfflineStateExt;
+    zes_pfnDeviceRasGetCperOnQueryExt_t                         pfnRasGetCperOnQueryExt;
+    zes_pfnDeviceRasSetCperOnQueryExt_t                         pfnRasSetCperOnQueryExt;
 } zes_device_dditable_t;
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1436,12 +1469,32 @@ typedef ze_result_t (ZE_APICALL *zes_pfnMemoryGetBandwidth_t)(
     );
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesMemoryBandwidthSampleGet 
+typedef ze_result_t (ZE_APICALL *zes_pfnMemoryBandwidthSampleGet_t)(
+    zes_mem_handle_t,
+    size_t,
+    void*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zesMemoryBandwidthSampleCalculate 
+typedef ze_result_t (ZE_APICALL *zes_pfnMemoryBandwidthSampleCalculate_t)(
+    zes_mem_handle_t,
+    size_t,
+    const void*,
+    const void*,
+    zes_mem_bandwidth_sample_result_t*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Table of Memory functions pointers
 typedef struct _zes_memory_dditable_t
 {
     zes_pfnMemoryGetProperties_t                                pfnGetProperties;
     zes_pfnMemoryGetState_t                                     pfnGetState;
     zes_pfnMemoryGetBandwidth_t                                 pfnGetBandwidth;
+    zes_pfnMemoryBandwidthSampleGet_t                           pfnBandwidthSampleGet;
+    zes_pfnMemoryBandwidthSampleCalculate_t                     pfnBandwidthSampleCalculate;
 } zes_memory_dditable_t;
 
 ///////////////////////////////////////////////////////////////////////////////

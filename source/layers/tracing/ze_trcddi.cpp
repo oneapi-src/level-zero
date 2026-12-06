@@ -5431,6 +5431,47 @@ namespace tracing_layer
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zeModuleCheckCompatibility
+    __zedlllocal ze_result_t ZE_APICALL
+    zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        )
+    {
+        auto pfnCheckCompatibility = context.zeDdiTable.Module.pfnCheckCompatibility;
+
+        if( nullptr == pfnCheckCompatibility)
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        ZE_HANDLE_TRACER_RECURSION(context.zeDdiTable.Module.pfnCheckCompatibility, hContext, hDevice, desc, pCompatibilityProperties);
+
+        // capture parameters
+        ze_module_check_compatibility_params_t tracerParams = {
+            &hContext,
+            &hDevice,
+            &desc,
+            &pCompatibilityProperties
+        };
+
+        tracing_layer::APITracerCallbackDataImp<ze_pfnModuleCheckCompatibilityCb_t> apiCallbackData;
+
+        ZE_GEN_PER_API_CALLBACK_STATE(apiCallbackData, ze_pfnModuleCheckCompatibilityCb_t, Module, pfnCheckCompatibilityCb);
+
+
+        return tracing_layer::APITracerWrapperImp<ze_result_t>(context.zeDdiTable.Module.pfnCheckCompatibility,
+                                                  &tracerParams,
+                                                  apiCallbackData.apiOrdinal,
+                                                  apiCallbackData.prologCallbacks,
+                                                  apiCallbackData.epilogCallbacks,
+                                                  *tracerParams.phContext,
+                                                  *tracerParams.phDevice,
+                                                  *tracerParams.pdesc,
+                                                  *tracerParams.ppCompatibilityProperties);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zeKernelCreate
     __zedlllocal ze_result_t ZE_APICALL
     zeKernelCreate(
@@ -12457,6 +12498,10 @@ zeGetModuleProcAddrTable(
     if (version >= ZE_API_VERSION_1_18) {
         dditable.pfnGetDeviceHandle                          = pDdiTable->pfnGetDeviceHandle;
         pDdiTable->pfnGetDeviceHandle                        = tracing_layer::zeModuleGetDeviceHandle;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnCheckCompatibility                       = pDdiTable->pfnCheckCompatibility;
+        pDdiTable->pfnCheckCompatibility                     = tracing_layer::zeModuleCheckCompatibility;
     }
     if (version >= ZE_API_VERSION_1_3) {
         dditable.pfnInspectLinkageExt                        = pDdiTable->pfnInspectLinkageExt;

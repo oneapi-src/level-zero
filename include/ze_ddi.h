@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  *
  * @file ze_ddi.h
- * @version v1.21-r1.21.26
+ * @version v1.22-r1.22.20
  *
  */
 #ifndef _ZE_DDI_H
@@ -2655,6 +2655,15 @@ typedef ze_result_t (ZE_APICALL *ze_pfnModuleGetDeviceHandle_t)(
     );
 
 ///////////////////////////////////////////////////////////////////////////////
+/// @brief Function-pointer for zeModuleCheckCompatibility 
+typedef ze_result_t (ZE_APICALL *ze_pfnModuleCheckCompatibility_t)(
+    ze_context_handle_t,
+    ze_device_handle_t,
+    const ze_module_desc_t*,
+    ze_module_compatibility_properties_t*
+    );
+
+///////////////////////////////////////////////////////////////////////////////
 /// @brief Table of Module functions pointers
 typedef struct _ze_module_dditable_t
 {
@@ -2668,6 +2677,7 @@ typedef struct _ze_module_dditable_t
     ze_pfnModuleGetFunctionPointer_t                            pfnGetFunctionPointer;
     ze_pfnModuleInspectLinkageExt_t                             pfnInspectLinkageExt;
     ze_pfnModuleGetDeviceHandle_t                               pfnGetDeviceHandle;
+    ze_pfnModuleCheckCompatibility_t                            pfnCheckCompatibility;
 } ze_module_dditable_t;
 
 ///////////////////////////////////////////////////////////////////////////////

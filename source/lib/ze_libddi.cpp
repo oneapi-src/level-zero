@@ -670,6 +670,8 @@ namespace ze_lib
                 GET_FUNCTION_PTR(loader, "zeModuleGetFunctionPointer") );
             initialzeDdiTable.Module.pfnGetDeviceHandle = reinterpret_cast<ze_pfnModuleGetDeviceHandle_t>(
                 GET_FUNCTION_PTR(loader, "zeModuleGetDeviceHandle") );
+            initialzeDdiTable.Module.pfnCheckCompatibility = reinterpret_cast<ze_pfnModuleCheckCompatibility_t>(
+                GET_FUNCTION_PTR(loader, "zeModuleCheckCompatibility") );
             initialzeDdiTable.Module.pfnInspectLinkageExt = reinterpret_cast<ze_pfnModuleInspectLinkageExt_t>(
                 GET_FUNCTION_PTR(loader, "zeModuleInspectLinkageExt") );
         }

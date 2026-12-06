@@ -2890,6 +2890,74 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesMemoryBandwidthSampleGet(
+        ze_result_t result,
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesMemoryBandwidthSampleGet(";
+        
+        
+        oss << "hMemory=";
+        oss << loader::to_string(hMemory);
+        
+        oss << ", ";
+        oss << "sampleSize=";
+        oss << loader::to_string(sampleSize);
+        
+        oss << ", ";
+        oss << "pSample=";
+        oss << loader::to_string(pSample);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesMemoryBandwidthSampleCalculate(
+        ze_result_t result,
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesMemoryBandwidthSampleCalculate(";
+        
+        
+        oss << "hMemory=";
+        oss << loader::to_string(hMemory);
+        
+        oss << ", ";
+        oss << "sampleSize=";
+        oss << loader::to_string(sampleSize);
+        
+        oss << ", ";
+        oss << "pSampleStart=";
+        oss << loader::to_string(pSampleStart);
+        
+        oss << ", ";
+        oss << "pSampleEnd=";
+        oss << loader::to_string(pSampleEnd);
+        
+        oss << ", ";
+        oss << "pBandwidth=";
+        oss << loader::to_string(pBandwidth);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceEnumPerformanceFactorDomains(
         ze_result_t result,
         zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
@@ -4892,6 +4960,30 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceGetPowerEventReasonExt(
+        ze_result_t result,
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesDeviceGetPowerEventReasonExt(";
+        
+        
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        
+        oss << ", ";
+        oss << "pReason=";
+        oss << loader::to_string(pReason);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceGetHealthStatusExt(
         ze_result_t result,
         zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
@@ -5465,6 +5557,100 @@ namespace validation_layer
         oss << ", ";
         oss << "pProperties=";
         oss << loader::to_string(pProperties);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(
+        ze_result_t result,
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesDeviceGetMemoryPageOfflineStateExt(";
+        
+        
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        
+        oss << ", ";
+        oss << "pCount=";
+        oss << loader::to_string(pCount);
+        
+        oss << ", ";
+        oss << "pPageInfo=";
+        oss << loader::to_string(pPageInfo);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(
+        ze_result_t result,
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesDeviceRasGetCperOnQueryExt(";
+        
+        
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        
+        oss << ", ";
+        oss << "pEnabled=";
+        // Dereference output parameter if not null and result is success
+        if (result == ZE_RESULT_SUCCESS && pEnabled != nullptr) {
+            oss << loader::to_string(*pEnabled);
+        } else {
+            oss << loader::to_string(pEnabled);
+        }
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
+        VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(
+        ze_result_t result,
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
+) {
+        // Only log success results if verbose logging is enabled
+        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zesDeviceRasSetCperOnQueryExt(";
+        
+        
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        
+        oss << ", ";
+        oss << "enable=";
+        oss << loader::to_string(enable);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
@@ -9748,6 +9934,98 @@ namespace validation_layer
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleGet
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleGet(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+        )
+    {
+        context.logger->log_trace("zesMemoryBandwidthSampleGet(hMemory, sampleSize, pSample)");
+
+        auto pfnBandwidthSampleGet = context.zesDdiTable.Memory.pfnBandwidthSampleGet;
+
+        if( nullptr == pfnBandwidthSampleGet )
+            return logAndPropagateResult_zesMemoryBandwidthSampleGet(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hMemory, sampleSize, pSample);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesMemoryBandwidthSampleGetPrologue( hMemory, sampleSize, pSample );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleGet(result, hMemory, sampleSize, pSample);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesMemoryBandwidthSampleGetPrologue( hMemory, sampleSize, pSample );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleGet(result, hMemory, sampleSize, pSample);
+        }
+
+        auto driver_result = pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesMemoryBandwidthSampleGetEpilogue( hMemory, sampleSize, pSample ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleGet(result, hMemory, sampleSize, pSample);
+        }
+
+
+        if( driver_result == ZE_RESULT_SUCCESS && context.enableHandleLifetime ){
+            
+        }
+        return logAndPropagateResult_zesMemoryBandwidthSampleGet(driver_result, hMemory, sampleSize, pSample);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleCalculate
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleCalculate(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+        )
+    {
+        context.logger->log_trace("zesMemoryBandwidthSampleCalculate(hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth)");
+
+        auto pfnBandwidthSampleCalculate = context.zesDdiTable.Memory.pfnBandwidthSampleCalculate;
+
+        if( nullptr == pfnBandwidthSampleCalculate )
+            return logAndPropagateResult_zesMemoryBandwidthSampleCalculate(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesMemoryBandwidthSampleCalculatePrologue( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleCalculate(result, hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesMemoryBandwidthSampleCalculatePrologue( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleCalculate(result, hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth);
+        }
+
+        auto driver_result = pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesMemoryBandwidthSampleCalculateEpilogue( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesMemoryBandwidthSampleCalculate(result, hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth);
+        }
+
+        return logAndPropagateResult_zesMemoryBandwidthSampleCalculate(driver_result, hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceEnumPerformanceFactorDomains
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceEnumPerformanceFactorDomains(
@@ -12791,6 +13069,48 @@ namespace validation_layer
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetPowerEventReasonExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetPowerEventReasonExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+        )
+    {
+        context.logger->log_trace("zesDeviceGetPowerEventReasonExt(hDevice, pReason)");
+
+        auto pfnGetPowerEventReasonExt = context.zesDdiTable.Device.pfnGetPowerEventReasonExt;
+
+        if( nullptr == pfnGetPowerEventReasonExt )
+            return logAndPropagateResult_zesDeviceGetPowerEventReasonExt(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hDevice, pReason);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceGetPowerEventReasonExtPrologue( hDevice, pReason );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetPowerEventReasonExt(result, hDevice, pReason);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesDeviceGetPowerEventReasonExtPrologue( hDevice, pReason );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetPowerEventReasonExt(result, hDevice, pReason);
+        }
+
+        auto driver_result = pfnGetPowerEventReasonExt( hDevice, pReason );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceGetPowerEventReasonExtEpilogue( hDevice, pReason ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetPowerEventReasonExt(result, hDevice, pReason);
+        }
+
+        return logAndPropagateResult_zesDeviceGetPowerEventReasonExt(driver_result, hDevice, pReason);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceGetHealthStatusExt
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceGetHealthStatusExt(
@@ -13555,6 +13875,145 @@ namespace validation_layer
         return logAndPropagateResult_zesDriverGetPciDeviceProperties(driver_result, hDriver, pCount, pProperties);
     }
 
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetMemoryPageOfflineStateExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetMemoryPageOfflineStateExt(
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+        )
+    {
+        context.logger->log_trace("zesDeviceGetMemoryPageOfflineStateExt(hDevice, pCount, pPageInfo)");
+
+        auto pfnGetMemoryPageOfflineStateExt = context.zesDdiTable.Device.pfnGetMemoryPageOfflineStateExt;
+
+        if( nullptr == pfnGetMemoryPageOfflineStateExt )
+            return logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hDevice, pCount, pPageInfo);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceGetMemoryPageOfflineStateExtPrologue( hDevice, pCount, pPageInfo );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(result, hDevice, pCount, pPageInfo);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesDeviceGetMemoryPageOfflineStateExtPrologue( hDevice, pCount, pPageInfo );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(result, hDevice, pCount, pPageInfo);
+        }
+
+        auto driver_result = pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceGetMemoryPageOfflineStateExtEpilogue( hDevice, pCount, pPageInfo ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(result, hDevice, pCount, pPageInfo);
+        }
+
+        return logAndPropagateResult_zesDeviceGetMemoryPageOfflineStateExt(driver_result, hDevice, pCount, pPageInfo);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasGetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasGetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+        )
+    {
+        context.logger->log_trace("zesDeviceRasGetCperOnQueryExt(hDevice, pEnabled)");
+
+        auto pfnRasGetCperOnQueryExt = context.zesDdiTable.Device.pfnRasGetCperOnQueryExt;
+
+        if( nullptr == pfnRasGetCperOnQueryExt )
+            return logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hDevice, pEnabled);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceRasGetCperOnQueryExtPrologue( hDevice, pEnabled );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(result, hDevice, pEnabled);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesDeviceRasGetCperOnQueryExtPrologue( hDevice, pEnabled );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(result, hDevice, pEnabled);
+        }
+
+        auto driver_result = pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceRasGetCperOnQueryExtEpilogue( hDevice, pEnabled ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(result, hDevice, pEnabled);
+        }
+
+        return logAndPropagateResult_zesDeviceRasGetCperOnQueryExt(driver_result, hDevice, pEnabled);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasSetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasSetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
+        )
+    {
+        context.logger->log_trace("zesDeviceRasSetCperOnQueryExt(hDevice, enable)");
+
+        auto pfnRasSetCperOnQueryExt = context.zesDdiTable.Device.pfnRasSetCperOnQueryExt;
+
+        if( nullptr == pfnRasSetCperOnQueryExt )
+            return logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, hDevice, enable);
+
+        auto numValHandlers = context.validationHandlers.size();
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceRasSetCperOnQueryExtPrologue( hDevice, enable );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(result, hDevice, enable);
+        }
+
+
+        if( context.enableThreadingValidation ){ 
+            //Unimplemented
+        }
+
+        
+        if(context.enableHandleLifetime ){
+            auto result = context.handleLifetime->zesHandleLifetime.zesDeviceRasSetCperOnQueryExtPrologue( hDevice, enable );
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(result, hDevice, enable);
+        }
+
+        auto driver_result = pfnRasSetCperOnQueryExt( hDevice, enable );
+
+        for (size_t i = 0; i < numValHandlers; i++) {
+            auto result = context.validationHandlers[i]->zesValidation->zesDeviceRasSetCperOnQueryExtEpilogue( hDevice, enable ,driver_result);
+            if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(result, hDevice, enable);
+        }
+
+        return logAndPropagateResult_zesDeviceRasSetCperOnQueryExt(driver_result, hDevice, enable);
+    }
+
 } // namespace validation_layer
 
 #if defined(__cplusplus)
@@ -13727,6 +14186,22 @@ zesGetDeviceProcAddrTable(
     if (version >= ZE_API_VERSION_1_18) {
         dditable.pfnSetHealthStatusExt                       = pDdiTable->pfnSetHealthStatusExt;
         pDdiTable->pfnSetHealthStatusExt                     = validation_layer::zesDeviceSetHealthStatusExt;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnGetPowerEventReasonExt                   = pDdiTable->pfnGetPowerEventReasonExt;
+        pDdiTable->pfnGetPowerEventReasonExt                 = validation_layer::zesDeviceGetPowerEventReasonExt;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnGetMemoryPageOfflineStateExt             = pDdiTable->pfnGetMemoryPageOfflineStateExt;
+        pDdiTable->pfnGetMemoryPageOfflineStateExt           = validation_layer::zesDeviceGetMemoryPageOfflineStateExt;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnRasGetCperOnQueryExt                     = pDdiTable->pfnRasGetCperOnQueryExt;
+        pDdiTable->pfnRasGetCperOnQueryExt                   = validation_layer::zesDeviceRasGetCperOnQueryExt;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnRasSetCperOnQueryExt                     = pDdiTable->pfnRasSetCperOnQueryExt;
+        pDdiTable->pfnRasSetCperOnQueryExt                   = validation_layer::zesDeviceRasSetCperOnQueryExt;
     }
     if (version >= ZE_API_VERSION_1_4) {
         dditable.pfnEccAvailable                             = pDdiTable->pfnEccAvailable;
@@ -14359,6 +14834,14 @@ zesGetMemoryProcAddrTable(
     if (version >= ZE_API_VERSION_1_0) {
         dditable.pfnGetBandwidth                             = pDdiTable->pfnGetBandwidth;
         pDdiTable->pfnGetBandwidth                           = validation_layer::zesMemoryGetBandwidth;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnBandwidthSampleGet                       = pDdiTable->pfnBandwidthSampleGet;
+        pDdiTable->pfnBandwidthSampleGet                     = validation_layer::zesMemoryBandwidthSampleGet;
+    }
+    if (version >= ZE_API_VERSION_1_22) {
+        dditable.pfnBandwidthSampleCalculate                 = pDdiTable->pfnBandwidthSampleCalculate;
+        pDdiTable->pfnBandwidthSampleCalculate               = validation_layer::zesMemoryBandwidthSampleCalculate;
     }
     return result;
 }
