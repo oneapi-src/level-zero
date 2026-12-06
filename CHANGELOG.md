@@ -1,4 +1,10 @@
 # Level zero loader changelog
+## v1.37.0
+* Update to L0 Zero Spec v1.22.20: https://oneapi-src.github.io/level-zero-spec/releases/index.html#level-zero-v1-22-20
+* Feature: Add validation layer Timing Checker for host-side API timing (#481)
+* Fix: Don't free tracer context in DllMain during process termination (#544)
+* Fix: remove leading ./ from install DESTINATION paths (#570)
+* Perf: pass unmodified std::string parameters by const reference (#565)
 ## v1.36.0
 * Update to L0 Zero Spec v1.21.26: https://oneapi-src.github.io/level-zero-spec/releases/index.html#level-zero-v1-21-26
 * Fix: handle missing APIs on every static loader call (#555)
