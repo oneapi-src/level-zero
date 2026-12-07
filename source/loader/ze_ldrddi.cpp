@@ -4840,6 +4840,36 @@ namespace loader
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zeModuleCheckCompatibility
+    __zedlllocal ze_result_t ZE_APICALL
+    zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<ze_context_object_t*>( hContext )->dditable;
+        auto pfnCheckCompatibility = dditable->ze.Module.pfnCheckCompatibility;
+        if( nullptr == pfnCheckCompatibility )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hContext = reinterpret_cast<ze_context_object_t*>( hContext )->handle;
+
+        // convert loader handle to driver handle
+        hDevice = reinterpret_cast<ze_device_object_t*>( hDevice )->handle;
+
+        // forward to device-driver
+        result = pfnCheckCompatibility( hContext, hDevice, desc, pCompatibilityProperties );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zeKernelCreate
     __zedlllocal ze_result_t ZE_APICALL
     zeKernelCreate(
@@ -9763,6 +9793,7 @@ zeGetModuleProcAddrTableLegacy()
     loader::loaderDispatch->pCore->Module->pfnGetProperties                            = loader::zeModuleGetProperties;
     loader::loaderDispatch->pCore->Module->pfnGetFunctionPointer                       = loader::zeModuleGetFunctionPointer;
     loader::loaderDispatch->pCore->Module->pfnGetDeviceHandle                          = loader::zeModuleGetDeviceHandle;
+    loader::loaderDispatch->pCore->Module->pfnCheckCompatibility                       = loader::zeModuleCheckCompatibility;
     loader::loaderDispatch->pCore->Module->pfnInspectLinkageExt                        = loader::zeModuleInspectLinkageExt;
 }
 
@@ -14796,6 +14827,13 @@ zeGetModuleProcAddrTable(
                 pDdiTable->pfnGetDeviceHandle                          = loader::zeModuleGetDeviceHandle;
             }
             }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnCheckCompatibility                       = loader_driver_ddi::zeModuleCheckCompatibility;
+            } else {
+                pDdiTable->pfnCheckCompatibility                       = loader::zeModuleCheckCompatibility;
+            }
+            }
             if (version >= ZE_API_VERSION_1_3) {
             if (loader::context->driverDDIPathDefault) {
                 pDdiTable->pfnInspectLinkageExt                        = loader_driver_ddi::zeModuleInspectLinkageExt;
@@ -14834,6 +14872,9 @@ zeGetModuleProcAddrTable(
             }
             if (version >= ZE_API_VERSION_1_18) {
                 pDdiTable->pfnGetDeviceHandle                          = firstDriver->dditable.ze.Module.pfnGetDeviceHandle;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnCheckCompatibility                       = firstDriver->dditable.ze.Module.pfnCheckCompatibility;
             }
             if (version >= ZE_API_VERSION_1_3) {
                 pDdiTable->pfnInspectLinkageExt                        = firstDriver->dditable.ze.Module.pfnInspectLinkageExt;

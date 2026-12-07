@@ -207,6 +207,10 @@ public:
     virtual ze_result_t zesMemoryGetStateEpilogue( zes_mem_handle_t hMemory, zes_mem_state_t* pState , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesMemoryGetBandwidthPrologue( zes_mem_handle_t hMemory, zes_mem_bandwidth_t* pBandwidth ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesMemoryGetBandwidthEpilogue( zes_mem_handle_t hMemory, zes_mem_bandwidth_t* pBandwidth , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesMemoryBandwidthSampleGetPrologue( zes_mem_handle_t hMemory, size_t sampleSize, void* pSample ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesMemoryBandwidthSampleGetEpilogue( zes_mem_handle_t hMemory, size_t sampleSize, void* pSample , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesMemoryBandwidthSampleCalculatePrologue( zes_mem_handle_t hMemory, size_t sampleSize, const void* pSampleStart, const void* pSampleEnd, zes_mem_bandwidth_sample_result_t* pBandwidth ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesMemoryBandwidthSampleCalculateEpilogue( zes_mem_handle_t hMemory, size_t sampleSize, const void* pSampleStart, const void* pSampleEnd, zes_mem_bandwidth_sample_result_t* pBandwidth , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDeviceEnumPerformanceFactorDomainsPrologue( zes_device_handle_t hDevice, uint32_t* pCount, zes_perf_handle_t* phPerf ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDeviceEnumPerformanceFactorDomainsEpilogue( zes_device_handle_t hDevice, uint32_t* pCount, zes_perf_handle_t* phPerf , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesPerformanceFactorGetPropertiesPrologue( zes_perf_handle_t hPerf, zes_perf_properties_t* pProperties ) {return ZE_RESULT_SUCCESS;}
@@ -339,6 +343,8 @@ public:
     virtual ze_result_t zesVFManagementGetVFCapabilitiesExp2Epilogue( zes_vf_handle_t hVFhandle, zes_vf_exp2_capabilities_t* pCapability , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDevicePciLinkSpeedUpdateExtPrologue( zes_device_handle_t hDevice, ze_bool_t shouldDowngrade, zes_device_action_t* pendingAction ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDevicePciLinkSpeedUpdateExtEpilogue( zes_device_handle_t hDevice, ze_bool_t shouldDowngrade, zes_device_action_t* pendingAction , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceGetPowerEventReasonExtPrologue( zes_device_handle_t hDevice, zes_device_power_event_reason_ext_t* pReason ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceGetPowerEventReasonExtEpilogue( zes_device_handle_t hDevice, zes_device_power_event_reason_ext_t* pReason , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDeviceGetHealthStatusExtPrologue( zes_device_handle_t hDevice, zes_device_health_status_ext_t* pHealth ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDeviceGetHealthStatusExtEpilogue( zes_device_handle_t hDevice, zes_device_health_status_ext_t* pHealth , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDeviceSetHealthStatusExtPrologue( zes_device_handle_t hDevice, zes_device_health_status_ext_t health ) {return ZE_RESULT_SUCCESS;}
@@ -369,6 +375,12 @@ public:
     virtual ze_result_t zesInfoLogDecoderContextDeleteExtEpilogue( zes_info_log_handle_t hInfoLog, zes_info_log_decoder_context_handle_t hDecoderContext , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDriverGetPciDevicePropertiesPrologue( zes_driver_handle_t hDriver, uint32_t* pCount, zes_driver_pci_device_properties_t* pProperties ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zesDriverGetPciDevicePropertiesEpilogue( zes_driver_handle_t hDriver, uint32_t* pCount, zes_driver_pci_device_properties_t* pProperties , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceGetMemoryPageOfflineStateExtPrologue( zes_device_handle_t hDevice, uint64_t* pCount, zes_device_page_info_ext_t* pPageInfo ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceGetMemoryPageOfflineStateExtEpilogue( zes_device_handle_t hDevice, uint64_t* pCount, zes_device_page_info_ext_t* pPageInfo , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceRasGetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t* pEnabled ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceRasGetCperOnQueryExtEpilogue( zes_device_handle_t hDevice, ze_bool_t* pEnabled , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceRasSetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t enable ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zesDeviceRasSetCperOnQueryExtEpilogue( zes_device_handle_t hDevice, ze_bool_t enable , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ~ZESValidationEntryPoints() {}
 };
 }

@@ -115,6 +115,8 @@ namespace validation_layer
         ze_result_t zesMemoryGetPropertiesPrologue( zes_mem_handle_t hMemory, zes_mem_properties_t* pProperties ) override;
         ze_result_t zesMemoryGetStatePrologue( zes_mem_handle_t hMemory, zes_mem_state_t* pState ) override;
         ze_result_t zesMemoryGetBandwidthPrologue( zes_mem_handle_t hMemory, zes_mem_bandwidth_t* pBandwidth ) override;
+        ze_result_t zesMemoryBandwidthSampleGetPrologue( zes_mem_handle_t hMemory, size_t sampleSize, void* pSample ) override;
+        ze_result_t zesMemoryBandwidthSampleCalculatePrologue( zes_mem_handle_t hMemory, size_t sampleSize, const void* pSampleStart, const void* pSampleEnd, zes_mem_bandwidth_sample_result_t* pBandwidth ) override;
         ze_result_t zesDeviceEnumPerformanceFactorDomainsPrologue( zes_device_handle_t hDevice, uint32_t* pCount, zes_perf_handle_t* phPerf ) override;
         ze_result_t zesPerformanceFactorGetPropertiesPrologue( zes_perf_handle_t hPerf, zes_perf_properties_t* pProperties ) override;
         ze_result_t zesPerformanceFactorGetConfigPrologue( zes_perf_handle_t hPerf, double* pFactor ) override;
@@ -181,6 +183,7 @@ namespace validation_layer
         ze_result_t zesVFManagementGetVFEngineUtilizationExp2Prologue( zes_vf_handle_t hVFhandle, uint32_t* pCount, zes_vf_util_engine_exp2_t* pEngineUtil ) override;
         ze_result_t zesVFManagementGetVFCapabilitiesExp2Prologue( zes_vf_handle_t hVFhandle, zes_vf_exp2_capabilities_t* pCapability ) override;
         ze_result_t zesDevicePciLinkSpeedUpdateExtPrologue( zes_device_handle_t hDevice, ze_bool_t shouldDowngrade, zes_device_action_t* pendingAction ) override;
+        ze_result_t zesDeviceGetPowerEventReasonExtPrologue( zes_device_handle_t hDevice, zes_device_power_event_reason_ext_t* pReason ) override;
         ze_result_t zesDeviceGetHealthStatusExtPrologue( zes_device_handle_t hDevice, zes_device_health_status_ext_t* pHealth ) override;
         ze_result_t zesDeviceSetHealthStatusExtPrologue( zes_device_handle_t hDevice, zes_device_health_status_ext_t health ) override;
         ze_result_t zesDriverEnumInfoLogsExtPrologue( zes_driver_handle_t hDriver, uint32_t* pCount, zes_info_log_handle_t* phInfoLogs ) override;
@@ -196,5 +199,8 @@ namespace validation_layer
         ze_result_t zesInfoLogDecoderContextDecodeStopExtPrologue( zes_info_log_decoder_context_handle_t hDecoderContext ) override;
         ze_result_t zesInfoLogDecoderContextDeleteExtPrologue( zes_info_log_handle_t hInfoLog, zes_info_log_decoder_context_handle_t hDecoderContext ) override;
         ze_result_t zesDriverGetPciDevicePropertiesPrologue( zes_driver_handle_t hDriver, uint32_t* pCount, zes_driver_pci_device_properties_t* pProperties ) override;
+        ze_result_t zesDeviceGetMemoryPageOfflineStateExtPrologue( zes_device_handle_t hDevice, uint64_t* pCount, zes_device_page_info_ext_t* pPageInfo ) override;
+        ze_result_t zesDeviceRasGetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t* pEnabled ) override;
+        ze_result_t zesDeviceRasSetCperOnQueryExtPrologue( zes_device_handle_t hDevice, ze_bool_t enable ) override;
     };
 }

@@ -1068,6 +1068,13 @@ namespace loader_driver_ddi
         ze_device_handle_t* phDevice                    ///< [out] handle of the device the module was created for
         );
     __zedlllocal ze_result_t ZE_APICALL
+    zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+        );
+    __zedlllocal ze_result_t ZE_APICALL
     zeKernelCreate(
         ze_module_handle_t hModule,                     ///< [in] handle of the module
         const ze_kernel_desc_t* desc,                   ///< [in] pointer to kernel descriptor

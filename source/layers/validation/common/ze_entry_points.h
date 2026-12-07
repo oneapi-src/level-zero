@@ -293,6 +293,8 @@ public:
     virtual ze_result_t zeModuleGetPropertiesEpilogue( ze_module_handle_t hModule, ze_module_properties_t* pModuleProperties , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zeModuleGetDeviceHandlePrologue( ze_module_handle_t hModule, ze_device_handle_t* phDevice ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zeModuleGetDeviceHandleEpilogue( ze_module_handle_t hModule, ze_device_handle_t* phDevice , ze_result_t result) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zeModuleCheckCompatibilityPrologue( ze_context_handle_t hContext, ze_device_handle_t hDevice, const ze_module_desc_t* desc, ze_module_compatibility_properties_t* pCompatibilityProperties ) {return ZE_RESULT_SUCCESS;}
+    virtual ze_result_t zeModuleCheckCompatibilityEpilogue( ze_context_handle_t hContext, ze_device_handle_t hDevice, const ze_module_desc_t* desc, ze_module_compatibility_properties_t* pCompatibilityProperties , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zeKernelCreatePrologue( ze_module_handle_t hModule, const ze_kernel_desc_t* desc, ze_kernel_handle_t* phKernel ) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zeKernelCreateEpilogue( ze_module_handle_t hModule, const ze_kernel_desc_t* desc, ze_kernel_handle_t* phKernel , ze_result_t result) {return ZE_RESULT_SUCCESS;}
     virtual ze_result_t zeKernelDestroyPrologue( ze_kernel_handle_t hKernel ) {return ZE_RESULT_SUCCESS;}

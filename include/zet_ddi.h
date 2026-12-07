@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: MIT
  *
  * @file zet_ddi.h
- * @version v1.21-r1.21.26
+ * @version v1.22-r1.22.20
  *
  */
 #ifndef _ZET_DDI_H

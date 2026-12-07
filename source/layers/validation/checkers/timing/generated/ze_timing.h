@@ -1120,6 +1120,14 @@ public:
         GlobalTimingState::getInstance().recordEnd("zeModuleGetDeviceHandle");
         return ZE_RESULT_SUCCESS;
     }
+    virtual ze_result_t zeModuleCheckCompatibilityPrologue( ze_context_handle_t hContext, ze_device_handle_t hDevice, const ze_module_desc_t* desc, ze_module_compatibility_properties_t* pCompatibilityProperties ) override {
+        GlobalTimingState::getInstance().recordStart();
+        return ZE_RESULT_SUCCESS;
+    }
+    virtual ze_result_t zeModuleCheckCompatibilityEpilogue( ze_context_handle_t hContext, ze_device_handle_t hDevice, const ze_module_desc_t* desc, ze_module_compatibility_properties_t* pCompatibilityProperties , ze_result_t result) override {
+        GlobalTimingState::getInstance().recordEnd("zeModuleCheckCompatibility");
+        return ZE_RESULT_SUCCESS;
+    }
     virtual ze_result_t zeKernelCreatePrologue( ze_module_handle_t hModule, const ze_kernel_desc_t* desc, ze_kernel_handle_t* phKernel ) override {
         GlobalTimingState::getInstance().recordStart();
         return ZE_RESULT_SUCCESS;

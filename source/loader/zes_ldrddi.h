@@ -816,6 +816,20 @@ namespace loader_driver_ddi
                                                         ///< to memory, as well as the current maximum bandwidth.
         );
     __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleGet(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleCalculate(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
     zesDeviceEnumPerformanceFactorDomains(
         zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
         uint32_t* pCount,                               ///< [in,out] pointer to the number of components of this type.
@@ -1372,6 +1386,11 @@ namespace loader_driver_ddi
         zes_device_action_t* pendingAction              ///< [out] Pending action
         );
     __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetPowerEventReasonExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
     zesDeviceGetHealthStatusExt(
         zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
         zes_device_health_status_ext_t* pHealth         ///< [out] Current health status of the device.
@@ -1562,6 +1581,34 @@ namespace loader_driver_ddi
         zes_driver_pci_device_properties_t* pProperties ///< [in,out][optional][range(0, *pCount)] array of PCI device properties.
                                                         ///< if count is less than the number of PCI devices supported by the
                                                         ///< driver, then the driver shall only retrieve that number of PCI device properties.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetMemoryPageOfflineStateExt(
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasGetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+        );
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasSetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
         );
 }
 

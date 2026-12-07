@@ -92,6 +92,14 @@ namespace ze_lib
                 GET_FUNCTION_PTR(loader, "zesDeviceGetHealthStatusExt") );
             initialzesDdiTable.Device.pfnSetHealthStatusExt = reinterpret_cast<zes_pfnDeviceSetHealthStatusExt_t>(
                 GET_FUNCTION_PTR(loader, "zesDeviceSetHealthStatusExt") );
+            initialzesDdiTable.Device.pfnGetPowerEventReasonExt = reinterpret_cast<zes_pfnDeviceGetPowerEventReasonExt_t>(
+                GET_FUNCTION_PTR(loader, "zesDeviceGetPowerEventReasonExt") );
+            initialzesDdiTable.Device.pfnGetMemoryPageOfflineStateExt = reinterpret_cast<zes_pfnDeviceGetMemoryPageOfflineStateExt_t>(
+                GET_FUNCTION_PTR(loader, "zesDeviceGetMemoryPageOfflineStateExt") );
+            initialzesDdiTable.Device.pfnRasGetCperOnQueryExt = reinterpret_cast<zes_pfnDeviceRasGetCperOnQueryExt_t>(
+                GET_FUNCTION_PTR(loader, "zesDeviceRasGetCperOnQueryExt") );
+            initialzesDdiTable.Device.pfnRasSetCperOnQueryExt = reinterpret_cast<zes_pfnDeviceRasSetCperOnQueryExt_t>(
+                GET_FUNCTION_PTR(loader, "zesDeviceRasSetCperOnQueryExt") );
             initialzesDdiTable.Device.pfnEccAvailable = reinterpret_cast<zes_pfnDeviceEccAvailable_t>(
                 GET_FUNCTION_PTR(loader, "zesDeviceEccAvailable") );
             initialzesDdiTable.Device.pfnEccConfigurable = reinterpret_cast<zes_pfnDeviceEccConfigurable_t>(
@@ -333,6 +341,10 @@ namespace ze_lib
                 GET_FUNCTION_PTR(loader, "zesMemoryGetState") );
             initialzesDdiTable.Memory.pfnGetBandwidth = reinterpret_cast<zes_pfnMemoryGetBandwidth_t>(
                 GET_FUNCTION_PTR(loader, "zesMemoryGetBandwidth") );
+            initialzesDdiTable.Memory.pfnBandwidthSampleGet = reinterpret_cast<zes_pfnMemoryBandwidthSampleGet_t>(
+                GET_FUNCTION_PTR(loader, "zesMemoryBandwidthSampleGet") );
+            initialzesDdiTable.Memory.pfnBandwidthSampleCalculate = reinterpret_cast<zes_pfnMemoryBandwidthSampleCalculate_t>(
+                GET_FUNCTION_PTR(loader, "zesMemoryBandwidthSampleCalculate") );
         }
 
         if( ZE_RESULT_SUCCESS == result )

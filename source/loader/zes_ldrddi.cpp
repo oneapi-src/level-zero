@@ -3019,6 +3019,60 @@ namespace loader
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleGet
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleGet(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of the buffer pointed to by `pSample`.
+        void* pSample                                   ///< [in,out][range(0, sampleSize)] buffer which will contain the sample.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_mem_object_t*>( hMemory )->dditable;
+        auto pfnBandwidthSampleGet = dditable->zes.Memory.pfnBandwidthSampleGet;
+        if( nullptr == pfnBandwidthSampleGet )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hMemory = reinterpret_cast<zes_mem_object_t*>( hMemory )->handle;
+
+        // forward to device-driver
+        result = pfnBandwidthSampleGet( hMemory, sampleSize, pSample );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesMemoryBandwidthSampleCalculate
+    __zedlllocal ze_result_t ZE_APICALL
+    zesMemoryBandwidthSampleCalculate(
+        zes_mem_handle_t hMemory,                       ///< [in] Handle for the component.
+        size_t sampleSize,                              ///< [in] size in bytes of each of the two samples.
+        const void* pSampleStart,                       ///< [in][range(0, sampleSize)] sample taken at the start of the interval.
+        const void* pSampleEnd,                         ///< [in][range(0, sampleSize)] sample taken at the end of the interval.
+        zes_mem_bandwidth_sample_result_t* pBandwidth   ///< [in,out] will contain the bandwidth between the samples.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_mem_object_t*>( hMemory )->dditable;
+        auto pfnBandwidthSampleCalculate = dditable->zes.Memory.pfnBandwidthSampleCalculate;
+        if( nullptr == pfnBandwidthSampleCalculate )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hMemory = reinterpret_cast<zes_mem_object_t*>( hMemory )->handle;
+
+        // forward to device-driver
+        result = pfnBandwidthSampleCalculate( hMemory, sampleSize, pSampleStart, pSampleEnd, pBandwidth );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceEnumPerformanceFactorDomains
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceEnumPerformanceFactorDomains(
@@ -5058,6 +5112,31 @@ namespace loader
     }
 
     ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetPowerEventReasonExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetPowerEventReasonExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        zes_device_power_event_reason_ext_t* pReason    ///< [in,out] Will contain the reason(s) for the pending power event.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_device_object_t*>( hDevice )->dditable;
+        auto pfnGetPowerEventReasonExt = dditable->zes.Device.pfnGetPowerEventReasonExt;
+        if( nullptr == pfnGetPowerEventReasonExt )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hDevice = reinterpret_cast<zes_device_object_t*>( hDevice )->handle;
+
+        // forward to device-driver
+        result = pfnGetPowerEventReasonExt( hDevice, pReason );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for zesDeviceGetHealthStatusExt
     __zedlllocal ze_result_t ZE_APICALL
     zesDeviceGetHealthStatusExt(
@@ -5607,6 +5686,94 @@ namespace loader
         return result;
     }
 
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceGetMemoryPageOfflineStateExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceGetMemoryPageOfflineStateExt(
+        zes_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint64_t* pCount,                               ///< [in,out] pointer to the number of memory pages.
+                                                        ///< if *pCount is zero, then the driver shall update the value with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+                                                        ///< if *pCount is non-zero, then driver shall only retrieve that number of
+                                                        ///< memory pages.
+                                                        ///< if *pCount is greater than the number of memory pages that are offline
+                                                        ///< or pending offline, then the driver shall update *pCount with the
+                                                        ///< total number of memory pages that are offline or pending offline.
+        zes_device_page_info_ext_t* pPageInfo           ///< [in,out][optional][range(0, *pCount)] array of memory page information structures.
+                                                        ///< if *pCount is less than the number of memory pages that are offline or
+                                                        ///< pending offline, then driver shall only retrieve that number of memory pages.
+                                                        ///< Caller must initialize stype for each element in the array.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_device_object_t*>( hDevice )->dditable;
+        auto pfnGetMemoryPageOfflineStateExt = dditable->zes.Device.pfnGetMemoryPageOfflineStateExt;
+        if( nullptr == pfnGetMemoryPageOfflineStateExt )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hDevice = reinterpret_cast<zes_device_object_t*>( hDevice )->handle;
+
+        // forward to device-driver
+        result = pfnGetMemoryPageOfflineStateExt( hDevice, pCount, pPageInfo );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasGetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasGetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t* pEnabled                             ///< [out] true if a CPER log record is generated when a RAS error counter
+                                                        ///< is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_device_object_t*>( hDevice )->dditable;
+        auto pfnRasGetCperOnQueryExt = dditable->zes.Device.pfnRasGetCperOnQueryExt;
+        if( nullptr == pfnRasGetCperOnQueryExt )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hDevice = reinterpret_cast<zes_device_object_t*>( hDevice )->handle;
+
+        // forward to device-driver
+        result = pfnRasGetCperOnQueryExt( hDevice, pEnabled );
+
+        return result;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////
+    /// @brief Intercept function for zesDeviceRasSetCperOnQueryExt
+    __zedlllocal ze_result_t ZE_APICALL
+    zesDeviceRasSetCperOnQueryExt(
+        zes_device_handle_t hDevice,                    ///< [in] Sysman handle of the device.
+        ze_bool_t enable                                ///< [in] true to enable, false to disable the generation of a CPER log
+                                                        ///< record when a RAS error counter is queried.
+        )
+    {
+        ze_result_t result = ZE_RESULT_SUCCESS;
+        
+        // extract driver's function pointer table
+        auto dditable = reinterpret_cast<zes_device_object_t*>( hDevice )->dditable;
+        auto pfnRasSetCperOnQueryExt = dditable->zes.Device.pfnRasSetCperOnQueryExt;
+        if( nullptr == pfnRasSetCperOnQueryExt )
+            return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
+
+        // convert loader handle to driver handle
+        hDevice = reinterpret_cast<zes_device_object_t*>( hDevice )->handle;
+
+        // forward to device-driver
+        result = pfnRasSetCperOnQueryExt( hDevice, enable );
+
+        return result;
+    }
+
 } // namespace loader
 
 #if defined(__cplusplus)
@@ -5656,6 +5823,10 @@ zesGetDeviceProcAddrTableLegacy()
     loader::loaderDispatch->pSysman->Device->pfnPciLinkSpeedUpdateExt                    = loader::zesDevicePciLinkSpeedUpdateExt;
     loader::loaderDispatch->pSysman->Device->pfnGetHealthStatusExt                       = loader::zesDeviceGetHealthStatusExt;
     loader::loaderDispatch->pSysman->Device->pfnSetHealthStatusExt                       = loader::zesDeviceSetHealthStatusExt;
+    loader::loaderDispatch->pSysman->Device->pfnGetPowerEventReasonExt                   = loader::zesDeviceGetPowerEventReasonExt;
+    loader::loaderDispatch->pSysman->Device->pfnGetMemoryPageOfflineStateExt             = loader::zesDeviceGetMemoryPageOfflineStateExt;
+    loader::loaderDispatch->pSysman->Device->pfnRasGetCperOnQueryExt                     = loader::zesDeviceRasGetCperOnQueryExt;
+    loader::loaderDispatch->pSysman->Device->pfnRasSetCperOnQueryExt                     = loader::zesDeviceRasSetCperOnQueryExt;
     loader::loaderDispatch->pSysman->Device->pfnEccAvailable                             = loader::zesDeviceEccAvailable;
     loader::loaderDispatch->pSysman->Device->pfnEccConfigurable                          = loader::zesDeviceEccConfigurable;
     loader::loaderDispatch->pSysman->Device->pfnGetEccState                              = loader::zesDeviceGetEccState;
@@ -5829,6 +6000,8 @@ zesGetMemoryProcAddrTableLegacy()
     loader::loaderDispatch->pSysman->Memory->pfnGetProperties                            = loader::zesMemoryGetProperties;
     loader::loaderDispatch->pSysman->Memory->pfnGetState                                 = loader::zesMemoryGetState;
     loader::loaderDispatch->pSysman->Memory->pfnGetBandwidth                             = loader::zesMemoryGetBandwidth;
+    loader::loaderDispatch->pSysman->Memory->pfnBandwidthSampleGet                       = loader::zesMemoryBandwidthSampleGet;
+    loader::loaderDispatch->pSysman->Memory->pfnBandwidthSampleCalculate                 = loader::zesMemoryBandwidthSampleCalculate;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -6979,6 +7152,34 @@ zesGetDeviceProcAddrTable(
                 pDdiTable->pfnSetHealthStatusExt                       = loader::zesDeviceSetHealthStatusExt;
             }
             }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnGetPowerEventReasonExt                   = loader_driver_ddi::zesDeviceGetPowerEventReasonExt;
+            } else {
+                pDdiTable->pfnGetPowerEventReasonExt                   = loader::zesDeviceGetPowerEventReasonExt;
+            }
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnGetMemoryPageOfflineStateExt             = loader_driver_ddi::zesDeviceGetMemoryPageOfflineStateExt;
+            } else {
+                pDdiTable->pfnGetMemoryPageOfflineStateExt             = loader::zesDeviceGetMemoryPageOfflineStateExt;
+            }
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnRasGetCperOnQueryExt                     = loader_driver_ddi::zesDeviceRasGetCperOnQueryExt;
+            } else {
+                pDdiTable->pfnRasGetCperOnQueryExt                     = loader::zesDeviceRasGetCperOnQueryExt;
+            }
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnRasSetCperOnQueryExt                     = loader_driver_ddi::zesDeviceRasSetCperOnQueryExt;
+            } else {
+                pDdiTable->pfnRasSetCperOnQueryExt                     = loader::zesDeviceRasSetCperOnQueryExt;
+            }
+            }
             if (version >= ZE_API_VERSION_1_4) {
             if (loader::context->driverDDIPathDefault) {
                 pDdiTable->pfnEccAvailable                             = loader_driver_ddi::zesDeviceEccAvailable;
@@ -7151,6 +7352,18 @@ zesGetDeviceProcAddrTable(
             }
             if (version >= ZE_API_VERSION_1_18) {
                 pDdiTable->pfnSetHealthStatusExt                       = firstDriver->dditable.zes.Device.pfnSetHealthStatusExt;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnGetPowerEventReasonExt                   = firstDriver->dditable.zes.Device.pfnGetPowerEventReasonExt;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnGetMemoryPageOfflineStateExt             = firstDriver->dditable.zes.Device.pfnGetMemoryPageOfflineStateExt;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnRasGetCperOnQueryExt                     = firstDriver->dditable.zes.Device.pfnRasGetCperOnQueryExt;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnRasSetCperOnQueryExt                     = firstDriver->dditable.zes.Device.pfnRasSetCperOnQueryExt;
             }
             if (version >= ZE_API_VERSION_1_4) {
                 pDdiTable->pfnEccAvailable                             = firstDriver->dditable.zes.Device.pfnEccAvailable;
@@ -8564,6 +8777,20 @@ zesGetMemoryProcAddrTable(
                 pDdiTable->pfnGetBandwidth                             = loader::zesMemoryGetBandwidth;
             }
             }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnBandwidthSampleGet                       = loader_driver_ddi::zesMemoryBandwidthSampleGet;
+            } else {
+                pDdiTable->pfnBandwidthSampleGet                       = loader::zesMemoryBandwidthSampleGet;
+            }
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+            if (loader::context->driverDDIPathDefault) {
+                pDdiTable->pfnBandwidthSampleCalculate                 = loader_driver_ddi::zesMemoryBandwidthSampleCalculate;
+            } else {
+                pDdiTable->pfnBandwidthSampleCalculate                 = loader::zesMemoryBandwidthSampleCalculate;
+            }
+            }
             zesGetMemoryProcAddrTableLegacy();
         }
         else
@@ -8577,6 +8804,12 @@ zesGetMemoryProcAddrTable(
             }
             if (version >= ZE_API_VERSION_1_0) {
                 pDdiTable->pfnGetBandwidth                             = firstDriver->dditable.zes.Memory.pfnGetBandwidth;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnBandwidthSampleGet                       = firstDriver->dditable.zes.Memory.pfnBandwidthSampleGet;
+            }
+            if (version >= ZE_API_VERSION_1_22) {
+                pDdiTable->pfnBandwidthSampleCalculate                 = firstDriver->dditable.zes.Memory.pfnBandwidthSampleCalculate;
             }
         }
     }
