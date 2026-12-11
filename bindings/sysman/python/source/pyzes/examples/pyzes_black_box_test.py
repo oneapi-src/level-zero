@@ -1820,7 +1820,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
     print_verbose(
         f"\nWaiting up to {INFO_LOG_RECORD_WAIT_MS} ms for CPER records. Records are generated "
         "when the uncorrectable RAS counters are read, for example with "
-        "'zello_sysman -L --instanceapi' "
+        "'pyzes_black_box_test.py -re' "
         "from another shell."
     )
     peek_name = "zesInfoLogInstancePeekWithMetadataExt"
@@ -1961,7 +1961,8 @@ def test_info_log_instance_collect(
     if records is not None and records.record_count == 0:
         print_verbose(
             "No record is pending on the instance. Records are generated when the "
-            "uncorrectable RAS counters are read, for example with 'zello_sysman -L --instanceapi'."
+            "uncorrectable RAS counters are read, for example with 'pyzes_black_box_test.py -re' "
+            "from another shell."
         )
     elif records is not None:
         print_info_log_records(records, 1, decoder)
