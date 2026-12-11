@@ -36,6 +36,7 @@ C_TO_PYTHON_TYPE_MAP = {
     "int64_t": "c_int64",
     "float": "c_float",
     "double": "c_double",
+    "size_t": "c_size_t",
 }
 
 

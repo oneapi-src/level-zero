@@ -35,7 +35,6 @@ from pyzes import *
 
 # Set environment variables to enable Sysman
 os.environ["ZES_ENABLE_SYSMAN"] = "1"
-os.environ["ZELLO_SYSMAN_USE_ZESINIT"] = "1"
 
 
 ###############################################################################
