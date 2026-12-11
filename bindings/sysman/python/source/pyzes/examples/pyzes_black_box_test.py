@@ -1464,6 +1464,15 @@ class InfoLogRecords:
         self.status = None
 
 
+class InfoLogDecoder:
+    """Decoder context of an info log and the fields it decodes from a record"""
+
+    def __init__(self, info_log_handle, decoder_handle, fields):
+        self.info_log_handle = info_log_handle
+        self.decoder_handle = decoder_handle
+        self.fields = fields
+
+
 def query_info_log_records(collect_fn, instance_handle, timeout):
     """Query the records held by the instance without consuming them.
 
@@ -1564,8 +1573,129 @@ def collect_info_log_records(collect_fn, api_name, instance_handle, timeout):
     return records
 
 
-def print_info_log_records(records, first_record_number):
-    """Print the metadata and the start of the data of collected info log records"""
+def create_info_log_decoder(info_log_handle):
+    """Create a decoder context and print the fields it decodes. Returns an InfoLogDecoder, or None."""
+    decoder_handle = pz.zes_info_log_decoder_context_handle_t()
+    rc = pz.zesInfoLogDecoderContextCreateExt(info_log_handle, byref(decoder_handle))
+    if rc == pz.ZE_RESULT_ERROR_UNSUPPORTED_FEATURE:
+        print_verbose("Info log record decoding: Not supported by the driver")
+        return None
+    if not check_rc("zesInfoLogDecoderContextCreateExt", rc):
+        return None
+
+    count = c_uint32(0)
+    rc = pz.zesInfoLogDecoderContextGetFieldInfoExt(decoder_handle, byref(count), None)
+    if not check_rc("zesInfoLogDecoderContextGetFieldInfoExt(count)", rc):
+        delete_info_log_decoder(InfoLogDecoder(info_log_handle, decoder_handle, []))
+        return None
+
+    field_infos = (pz.zes_info_log_decodable_field_info_ext_t * count.value)()
+    for field in field_infos:
+        field.stype = pz.ZES_STRUCTURE_TYPE_INFO_LOG_DECODABLE_FIELD_INFO_EXT
+        field.pNext = None
+    if count.value != 0:
+        rc = pz.zesInfoLogDecoderContextGetFieldInfoExt(
+            decoder_handle, byref(count), field_infos
+        )
+        if not check_rc("zesInfoLogDecoderContextGetFieldInfoExt", rc):
+            delete_info_log_decoder(InfoLogDecoder(info_log_handle, decoder_handle, []))
+            return None
+
+    fields = [field_infos[i] for i in range(min(count.value, len(field_infos)))]
+    print_verbose(f"Decodable fields of a record: {len(fields)}")
+    for field in fields:
+        print_verbose(
+            f"  {field.name.decode(errors='replace'):<14}id {field.fieldId}, "
+            f"{field.requiredBytes} byte(s), since version "
+            f"{field.versionString.decode(errors='replace')}"
+        )
+        print_verbose(f"    {field.desc.decode(errors='replace')}")
+    return InfoLogDecoder(info_log_handle, decoder_handle, fields)
+
+
+def delete_info_log_decoder(decoder):
+    """Delete the decoder context of an info log"""
+    if decoder is None:
+        return
+    rc = pz.zesInfoLogDecoderContextDeleteExt(
+        decoder.info_log_handle, decoder.decoder_handle
+    )
+    check_rc("zesInfoLogDecoderContextDeleteExt", rc)
+
+
+def format_decoded_field_value(field, data):
+    """Format the value of a decoded field according to its data type"""
+    data = data[: field.requiredBytes]
+    scalar_types = {
+        pz.ZES_INFO_LOG_FIELD_TYPE_EXT_UINT32: c_uint32,
+        pz.ZES_INFO_LOG_FIELD_TYPE_EXT_INT64: c_int64,
+        pz.ZES_INFO_LOG_FIELD_TYPE_EXT_DOUBLE: c_double,
+    }
+    if field.type in scalar_types:
+        value_type = scalar_types[field.type]
+        if len(data) < sizeof(value_type):
+            return f"(value of {len(data)} byte(s) is too short for the data type)"
+        value = value_type.from_buffer_copy(data[: sizeof(value_type)]).value
+        if field.type == pz.ZES_INFO_LOG_FIELD_TYPE_EXT_DOUBLE:
+            return f"{value:g}"
+        return str(value)
+    if field.type == pz.ZES_INFO_LOG_FIELD_TYPE_EXT_STRING:
+        return data.split(b"\0", 1)[0].decode(errors="replace")
+    if field.type == pz.ZES_INFO_LOG_FIELD_TYPE_EXT_RAW_BYTES:
+        if len(data) == pz.ZES_MAX_UUID_SIZE:
+            return "-".join(f"{b:02x}" for b in data)
+        suffix = f" ... ({len(data) - 32} more bytes)" if len(data) > 32 else ""
+        return f"{data[:32].hex(' ')}{suffix}"
+    return f"(unknown data type {field.type})"
+
+
+def start_info_log_decode(decoder, records):
+    """Start decoding a batch of collected records. Returns True if the batch is being decoded."""
+    if decoder is None or not decoder.fields or records.record_count == 0:
+        return False
+    rc = pz.zesInfoLogDecoderContextDecodeStartExt(
+        decoder.decoder_handle,
+        records.size,
+        records.buffer,
+        records.record_count,
+        records.descriptors,
+    )
+    return check_rc("zesInfoLogDecoderContextDecodeStartExt", rc)
+
+
+def stop_info_log_decode(decoder):
+    """Stop decoding the batch of records the decoder context is decoding"""
+    rc = pz.zesInfoLogDecoderContextDecodeStopExt(decoder.decoder_handle)
+    check_rc("zesInfoLogDecoderContextDecodeStopExt", rc)
+
+
+def print_info_log_decoded_fields(decoder, record_id):
+    """Print the fields that the decoder context decodes from one record of the batch"""
+    for field in decoder.fields:
+        name = field.name.decode(errors="replace")
+        value = (c_uint8 * field.requiredBytes)()
+        bytes_copied = c_size_t(0)
+        rc = pz.zesInfoLogDecoderContextReadFieldExt(
+            decoder.decoder_handle,
+            field.fieldId,
+            record_id,
+            value,
+            field.requiredBytes,
+            byref(bytes_copied),
+        )
+        if rc == pz.ZE_RESULT_ERROR_NOT_AVAILABLE:
+            continue
+        if not check_rc(f"zesInfoLogDecoderContextReadFieldExt({name})", rc):
+            continue
+        if bytes_copied.value == 0:
+            continue
+        data = bytes(value[: min(bytes_copied.value, field.requiredBytes)])
+        print_verbose(f"  {name:<14}{format_decoded_field_value(field, data)}")
+
+
+def print_info_log_records(records, first_record_number, decoder=None):
+    """Print the metadata, the start of the data and the decoded fields of collected info log records"""
+    decoding = start_info_log_decode(decoder, records)
     print_verbose("-" * 80)
     for j in range(records.record_count):
         record = records.descriptors[j]
@@ -1589,11 +1719,15 @@ def print_info_log_records(records, first_record_number):
         data = bytes(records.buffer[start:stop])
         suffix = " ..." if end - start > 64 else ""
         print_verbose(f"  CPER Data:    {data.hex(' ')}{suffix}")
+        if decoding:
+            print_info_log_decoded_fields(decoder, j)
     print_verbose("-" * 80)
+    if decoding:
+        stop_info_log_decode(decoder)
 
 
 def drain_info_log_records(
-    collect_fn, api_name, instance_handle, timeout, first_record_number
+    collect_fn, api_name, instance_handle, timeout, first_record_number, decoder=None
 ):
     """Keep collecting while the driver reports more data. Returns (records collected, success)."""
     collected = 0
@@ -1605,7 +1739,7 @@ def drain_info_log_records(
             return collected, False
         if records.record_count == 0:
             break
-        print_info_log_records(records, first_record_number + collected)
+        print_info_log_records(records, first_record_number + collected, decoder)
         collected += records.record_count
         if not records.status.hasDataToRead:
             break
@@ -1681,6 +1815,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
     if instance_handle is None:
         return
     print_verbose(f"Created collection instance '{INFO_LOG_INSTANCE_NAME}'")
+    decoder = create_info_log_decoder(info_log_handle)
 
     print_verbose(
         f"\nWaiting up to {INFO_LOG_RECORD_WAIT_MS} ms for CPER records. Records are generated "
@@ -1705,6 +1840,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
             f"No CPER record was collected within {INFO_LOG_RECORD_WAIT_MS} ms. "
             "Skipping the read and peek verification."
         )
+        delete_info_log_decoder(decoder)
         check_rc(
             "zesInfoLogInstanceDeleteExt",
             pz.zesInfoLogInstanceDeleteExt(instance_handle),
@@ -1727,7 +1863,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
     if first_peek is None:
         first_peek = InfoLogRecords()
     if first_peek.record_count != 0:
-        print_info_log_records(first_peek, 1)
+        print_info_log_records(first_peek, 1, decoder)
 
     print_verbose("\nSecond peek, on the same records:")
     second_peek = collect_info_log_records(
@@ -1751,7 +1887,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
     if read is None:
         read = InfoLogRecords()
     if read.record_count != 0:
-        print_info_log_records(read, 1)
+        print_info_log_records(read, 1, decoder)
 
     check(
         records_match(first_peek, read),
@@ -1765,6 +1901,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
             instance_handle,
             timeout,
             read.record_count + 1,
+            decoder,
         )
         print_verbose(f"{drained} further record(s) were read to drain the instance")
         check(success, "the reads which drained the remaining records succeeded")
@@ -1780,6 +1917,7 @@ def test_info_log_instance_read_peek(info_log_handle, props, timeout):
     print_verbose("")
     check.print_summary()
 
+    delete_info_log_decoder(decoder)
     rc = pz.zesInfoLogInstanceDeleteExt(instance_handle)
     if check_rc("zesInfoLogInstanceDeleteExt", rc):
         print_verbose(f"Deleted collection instance '{INFO_LOG_INSTANCE_NAME}'")
@@ -1809,6 +1947,7 @@ def test_info_log_instance_collect(
     )
     if instance_handle is None:
         return
+    decoder = create_info_log_decoder(info_log_handle)
 
     if use_peek:
         collect_fn = pz.zesInfoLogInstancePeekWithMetadataExt
@@ -1825,7 +1964,7 @@ def test_info_log_instance_collect(
             "uncorrectable RAS counters are read, for example with 'zello_sysman -L --instanceapi'."
         )
     elif records is not None:
-        print_info_log_records(records, 1)
+        print_info_log_records(records, 1, decoder)
         if use_peek:
             rc, pending_size, pending_count = query_info_log_records(
                 collect_fn, instance_handle, timeout
@@ -1844,6 +1983,7 @@ def test_info_log_instance_collect(
                     instance_handle,
                     timeout,
                     records.record_count + 1,
+                    decoder,
                 )
                 print_verbose(
                     f"{drained} further record(s) were read to drain the instance"
@@ -1861,6 +2001,7 @@ def test_info_log_instance_collect(
         print_verbose("")
         check.print_summary()
 
+    delete_info_log_decoder(decoder)
     rc = pz.zesInfoLogInstanceDeleteExt(instance_handle)
     if check_rc("zesInfoLogInstanceDeleteExt", rc):
         print_verbose("Deleted collection instance")

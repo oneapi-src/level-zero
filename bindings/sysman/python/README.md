@@ -262,6 +262,12 @@ The Linux Dependencies and Windows Dependencies columns list the external librar
 | `zesInfoLogInstanceReadWithMetadataExt` | Info Log | 0.1.4 | Records returned are consumed. Linux: Requires superuser | `libtracefs` | None |
 | `zesInfoLogInstancePeekWithMetadataExt` | Info Log | 0.1.4 | Linux: Requires superuser | `libtracefs` | None |
 | `zesInfoLogInstanceDeleteExt` | Info Log | 0.1.4 | Linux: Requires superuser | `libtracefs` | None |
+| `zesInfoLogDecoderContextCreateExt` | Info Log | 0.1.6 | None | None | None |
+| `zesInfoLogDecoderContextGetFieldInfoExt` | Info Log | 0.1.6 | None | None | None |
+| `zesInfoLogDecoderContextDecodeStartExt` | Info Log | 0.1.6 | None | None | None |
+| `zesInfoLogDecoderContextReadFieldExt` | Info Log | 0.1.6 | None | None | None |
+| `zesInfoLogDecoderContextDecodeStopExt` | Info Log | 0.1.6 | None | None | None |
+| `zesInfoLogDecoderContextDeleteExt` | Info Log | 0.1.6 | None | None | None |
 
 RELEASE NOTES
 -------------
