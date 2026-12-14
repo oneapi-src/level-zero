@@ -484,6 +484,27 @@ def get_reset_type_string(reset_type):
     return type_map.get(reset_type, f"UNKNOWN_RESET_TYPE_{reset_type}")
 
 
+def get_mem_page_status_string(status):
+    """Convert memory page status enum to string"""
+    status_map = {
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_UNKNOWN: "ZES_INTEL_MEM_PAGE_STATUS_EXP_UNKNOWN",
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_OFFLINE: "ZES_INTEL_MEM_PAGE_STATUS_EXP_OFFLINE",
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_PENDING_OFFLINE: "ZES_INTEL_MEM_PAGE_STATUS_EXP_PENDING_OFFLINE",
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_ERROR_OFFLINE: "ZES_INTEL_MEM_PAGE_STATUS_EXP_ERROR_OFFLINE",
+    }
+    return status_map.get(status, f"UNKNOWN_MEM_PAGE_STATUS_{status}")
+
+
+def get_mem_page_offline_cause_string(cause):
+    """Convert memory page offline cause enum to string"""
+    cause_map = {
+        pz.ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_UNKNOWN: "ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_UNKNOWN",
+        pz.ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_SINGLE_BIT_ECC_ERROR: "ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_SINGLE_BIT_ECC_ERROR",
+        pz.ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_DOUBLE_BIT_ECC_ERROR: "ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_DOUBLE_BIT_ECC_ERROR",
+    }
+    return cause_map.get(cause, f"UNKNOWN_MEM_PAGE_OFFLINE_CAUSE_{cause}")
+
+
 def is_root_user():
     """Return whether the current user has root privileges on platforms that support it"""
     geteuid = getattr(os, "geteuid", None)
@@ -775,6 +796,108 @@ def test_global_operation(driver_handle, device_handle, device_index):
             print_verbose(f"    Memory Size: {process.memSize} bytes")
             print_verbose(f"    Shared Memory Size: {process.sharedSize} bytes")
             print_verbose(f"    Engine Type Flags: 0x{process.engines:08X}")
+
+    return test_page_offline(device_handle, device_index)
+
+
+def test_page_offline(device_handle, device_index):
+    """Test the experimental memory page offline state and properties"""
+    print_verbose("\n=== Memory Page Offline Test (Experimental) ===")
+
+    for page_status in (
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_OFFLINE,
+        pz.ZES_INTEL_MEM_PAGE_STATUS_EXP_PENDING_OFFLINE,
+    ):
+        status_name = get_mem_page_status_string(page_status)
+        page_count = c_uint32(0)
+        rc = pz.zesIntelDeviceMemoryGetPageOfflineStateExp(
+            device_handle, page_status, byref(page_count), None
+        )
+        if rc != pz.ZE_RESULT_SUCCESS:
+            print_verbose(
+                f"  Pages ({status_name}): Not available ({get_result_string(rc)})"
+            )
+            continue
+
+        pages = (pz.zes_intel_mem_page_info_exp_t * page_count.value)()
+        for i in range(page_count.value):
+            pages[i].stype = pz.ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_INFO_EXP
+            pages[i].pNext = None
+        if page_count.value > 0:
+            rc = pz.zesIntelDeviceMemoryGetPageOfflineStateExp(
+                device_handle, page_status, byref(page_count), pages
+            )
+            if not check_rc(
+                f"zesIntelDeviceMemoryGetPageOfflineStateExp(device {device_index}, {status_name})",
+                rc,
+            ):
+                return False
+
+        print_verbose(f"  Number of pages ({status_name}): {page_count.value}")
+        for i in range(min(page_count.value, len(pages))):
+            print_verbose(f"    Page {i}:")
+            print_verbose(f"      Address: 0x{pages[i].pageAddress:x}")
+            print_verbose(f"      Size: {pages[i].pageSize} bytes")
+
+    page_count = c_uint32(0)
+    rc = pz.zesIntelDeviceMemoryGetPageOfflineStateExp2(
+        device_handle, byref(page_count), None
+    )
+    if rc != pz.ZE_RESULT_SUCCESS:
+        print_verbose(f"  Pages (Exp2): Not available ({get_result_string(rc)})")
+    else:
+        pages_exp2 = (pz.zes_intel_mem_page_info_exp2_t * page_count.value)()
+        for i in range(page_count.value):
+            pages_exp2[i].stype = pz.ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_INFO_EXP2
+            pages_exp2[i].pNext = None
+        if page_count.value > 0:
+            rc = pz.zesIntelDeviceMemoryGetPageOfflineStateExp2(
+                device_handle, byref(page_count), pages_exp2
+            )
+            if not check_rc(
+                f"zesIntelDeviceMemoryGetPageOfflineStateExp2(device {device_index})",
+                rc,
+            ):
+                return False
+
+        print_verbose(f"  Number of pages in any status (Exp2): {page_count.value}")
+        for i in range(min(page_count.value, len(pages_exp2))):
+            page = pages_exp2[i]
+            print_verbose(f"    Page {i}:")
+            print_verbose(f"      Device Address: 0x{page.pageAddress:x}")
+            print_verbose(f"      Size: {page.pageSize} bytes")
+            print_verbose(
+                f"      Status: {get_mem_page_status_string(page.pageStatus)}"
+            )
+            print_verbose(
+                f"      Offline Cause: {get_mem_page_offline_cause_string(page.pageOfflineCause)}"
+            )
+
+    offline_props_exp2 = pz.zes_intel_mem_page_offline_properties_exp2_t()
+    offline_props_exp2.stype = (
+        pz.ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_OFFLINE_PROPERTIES_EXP2
+    )
+    offline_props_exp2.pNext = None
+
+    offline_props = pz.zes_intel_mem_page_offline_properties_exp_t()
+    offline_props.stype = pz.ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_OFFLINE_PROPERTIES_EXP
+    offline_props.pNext = cast(pointer(offline_props_exp2), c_void_p)
+
+    properties = pz.zes_device_properties_t()
+    properties.stype = pz.ZES_STRUCTURE_TYPE_DEVICE_PROPERTIES
+    properties.pNext = cast(pointer(offline_props), c_void_p)
+
+    rc = pz.zesDeviceGetProperties(device_handle, byref(properties))
+    if not check_rc(
+        f"zesDeviceGetProperties(device {device_index}, page offline properties)", rc
+    ):
+        return False
+
+    print_verbose("  Page Offline Properties:")
+    print_verbose(f"    Maximum Offline Pages: {offline_props.maxOfflinePages}")
+    print_verbose(
+        f"    Maximum Offline Pages (Exp2): {offline_props_exp2.maxOfflinePages}"
+    )
 
     return True
 
@@ -3097,7 +3220,7 @@ def main():
         epilog="""Examples:
   %(prog)s -a                 # Run all tests
   %(prog)s -m                 # Memory tests only
-  %(prog)s -g                 # Global operations (device properties, processes, and state) only
+  %(prog)s -g                 # Global operations (device properties, processes, state, and memory page offline) only
   %(prog)s -H                 # Device health tests only
   %(prog)s -H --set-health warning   # Device health tests, set then restore health status (root)
   %(prog)s -r noforce --reset-device 0   # Warm reset of device 0 with zesDeviceResetExt (root)
@@ -3133,7 +3256,7 @@ def main():
         "-g",
         "--global",
         action="store_true",
-        help="Run only global operations (device properties, processes, and state)",
+        help="Run only global operations (device properties, processes, state, and memory page offline)",
     )
     parser.add_argument(
         "-H", "--health", action="store_true", help="Run only device health tests"

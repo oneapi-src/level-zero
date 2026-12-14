@@ -881,6 +881,72 @@ class zes_device_gpu_topology_ext_properties_t(_PrintableStructure):
     ]
 
 
+ZES_INTEL_MEMORY_PAGE_OFFLINE_EXP_NAME = "ZES_intel_memory_page_offline"
+ZES_INTEL_MEMORY_PAGE_OFFLINE_EXP_VERSION_1_0 = ZES_MAKE_VERSION(1, 0)
+ZES_INTEL_MEMORY_PAGE_OFFLINE_EXP_VERSION_1_1 = ZES_MAKE_VERSION(1, 1)
+ZES_INTEL_MEMORY_PAGE_OFFLINE_EXP_VERSION_CURRENT = ZES_MAKE_VERSION(1, 1)
+
+ZES_INTEL_MEM_PAGE_OFFLINE_PROPERTIES_EXP_VERSION_1_0 = ZES_MAKE_VERSION(1, 0)
+ZES_INTEL_MEM_PAGE_OFFLINE_PROPERTIES_EXP_VERSION_1_1 = ZES_MAKE_VERSION(1, 1)
+ZES_INTEL_MEM_PAGE_OFFLINE_PROPERTIES_EXP_VERSION_CURRENT = ZES_MAKE_VERSION(1, 1)
+
+ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_INFO_EXP = 0x00040007
+ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_OFFLINE_PROPERTIES_EXP = 0x00040008
+ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_INFO_EXP2 = 0x00040021
+ZES_INTEL_STRUCTURE_TYPE_MEMORY_PAGE_OFFLINE_PROPERTIES_EXP2 = 0x00040022
+
+zes_intel_mem_page_status_exp_t = c_int32
+ZES_INTEL_MEM_PAGE_STATUS_EXP_UNKNOWN = 0
+ZES_INTEL_MEM_PAGE_STATUS_EXP_OFFLINE = 1
+ZES_INTEL_MEM_PAGE_STATUS_EXP_PENDING_OFFLINE = 2
+ZES_INTEL_MEM_PAGE_STATUS_EXP_ERROR_OFFLINE = 3
+ZES_INTEL_MEM_PAGE_STATUS_EXP_FORCE_UINT32 = 0x7FFFFFFF
+
+zes_intel_mem_page_offline_cause_exp_t = c_int32
+ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_UNKNOWN = 0
+ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_SINGLE_BIT_ECC_ERROR = 1
+ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_DOUBLE_BIT_ECC_ERROR = 2
+ZES_INTEL_MEM_PAGE_OFFLINE_CAUSE_EXP_FORCE_UINT32 = 0x7FFFFFFF
+
+
+class zes_intel_mem_page_info_exp_t(_PrintableStructure):
+    _fields_ = [
+        ("stype", c_int32),
+        ("pNext", c_void_p),
+        ("pageAddress", c_uint64),
+        ("pageSize", c_uint32),
+    ]
+    _fmt_ = {"pageAddress": "0x%x", "pageSize": "%d bytes"}
+
+
+class zes_intel_mem_page_info_exp2_t(_PrintableStructure):
+    _fields_ = [
+        ("stype", c_int32),
+        ("pNext", c_void_p),
+        ("pageAddress", c_uint64),
+        ("pageSize", c_uint64),
+        ("pageStatus", zes_intel_mem_page_status_exp_t),
+        ("pageOfflineCause", zes_intel_mem_page_offline_cause_exp_t),
+    ]
+    _fmt_ = {"pageAddress": "0x%x", "pageSize": "%d bytes"}
+
+
+class zes_intel_mem_page_offline_properties_exp_t(_PrintableStructure):
+    _fields_ = [
+        ("stype", c_int32),
+        ("pNext", c_void_p),
+        ("maxOfflinePages", c_uint32),
+    ]
+
+
+class zes_intel_mem_page_offline_properties_exp2_t(_PrintableStructure):
+    _fields_ = [
+        ("stype", c_int32),
+        ("pNext", c_void_p),
+        ("maxOfflinePages", c_uint64),
+    ]
+
+
 ## Memory structures ##
 class zes_mem_properties_t(_PrintableStructure):
     _fields_ = [
@@ -1241,6 +1307,46 @@ def getFunctionPointerList(name):
         libLoadLock.release()
 
 
+_getExtensionFunctionPointerList: Dict[str, Any] = dict()
+
+
+def getExtensionFunctionPointer(name, prototype):
+    """Resolves a driver extension function through zesDriverGetExtensionFunctionAddress.
+
+    Parameters:
+      name: str - extension function name
+      prototype: CFUNCTYPE - prototype the function address is converted to
+    Returns:
+      (ze_result_t, function or None) - the zesDriverGet result if the drivers could not
+      be retrieved, ZE_RESULT_ERROR_UNSUPPORTED_FEATURE if no driver provides the function
+    """
+    if name in _getExtensionFunctionPointerList:
+        return ZE_RESULT_SUCCESS, _getExtensionFunctionPointerList[name]
+
+    driverCount = c_uint32(0)
+    retVal = zesDriverGet(byref(driverCount), None)
+    if retVal != ZE_RESULT_SUCCESS:
+        return retVal, None
+    if driverCount.value == 0:
+        return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, None
+
+    drivers = (zes_driver_handle_t * driverCount.value)()
+    retVal = zesDriverGet(byref(driverCount), drivers)
+    if retVal != ZE_RESULT_SUCCESS:
+        return retVal, None
+
+    for i in range(driverCount.value):
+        address = c_void_p()
+        retVal = zesDriverGetExtensionFunctionAddress(
+            drivers[i], name.encode(), byref(address)
+        )
+        if retVal == ZE_RESULT_SUCCESS and address.value:
+            _getExtensionFunctionPointerList[name] = prototype(address.value)
+            return ZE_RESULT_SUCCESS, _getExtensionFunctionPointerList[name]
+
+    return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE, None
+
+
 ## function wrappers ##
 def zesInit(flags: int):
     funcPtr = getFunctionPointerList("zesInit")
@@ -1449,6 +1555,77 @@ def zesDeviceGetSubDevicePropertiesExp(hDevice, pCount, pSubdeviceProps):
     ]
     funcPtr.restype = ze_result_t
     retVal = funcPtr(hDevice, pCount, pSubdeviceProps)
+    return retVal
+
+
+def zesIntelDeviceMemoryGetPageOfflineStateExp(
+    hDevice, pageStatus, pCount, pPageOfflineInfo
+):
+    """Wraps API:
+    ze_result_t zesIntelDeviceMemoryGetPageOfflineStateExp(
+        zes_device_handle_t hDevice,
+        zes_intel_mem_page_status_exp_t pageStatus,
+        uint32_t* pCount,
+        zes_intel_mem_page_info_exp_t* pPageOfflineInfo)
+
+    The function is resolved through zesDriverGetExtensionFunctionAddress.
+
+    Parameters:
+      hDevice: device handle
+      pageStatus: zes_intel_mem_page_status_exp_t - status of the memory pages to query
+      pCount: POINTER(c_uint32) - number of memory pages; 0 makes this a query call
+      pPageOfflineInfo: POINTER(zes_intel_mem_page_info_exp_t) or None - array of memory page information
+    Returns:
+      ze_result_t - return code only, memory page information is filled into pPageOfflineInfo.
+      ZE_RESULT_ERROR_UNSUPPORTED_FEATURE if no driver provides the function
+    """
+    retVal, funcPtr = getExtensionFunctionPointer(
+        "zesIntelDeviceMemoryGetPageOfflineStateExp",
+        CFUNCTYPE(
+            ze_result_t,
+            zes_device_handle_t,
+            zes_intel_mem_page_status_exp_t,
+            POINTER(c_uint32),
+            POINTER(zes_intel_mem_page_info_exp_t),
+        ),
+    )
+    if funcPtr is None:
+        return retVal
+
+    retVal = funcPtr(hDevice, pageStatus, pCount, pPageOfflineInfo)
+    return retVal
+
+
+def zesIntelDeviceMemoryGetPageOfflineStateExp2(hDevice, pCount, pPageOfflineInfo):
+    """Wraps API:
+    ze_result_t zesIntelDeviceMemoryGetPageOfflineStateExp2(
+        zes_device_handle_t hDevice,
+        uint32_t* pCount,
+        zes_intel_mem_page_info_exp2_t* pPageOfflineInfo)
+
+    The function is resolved through zesDriverGetExtensionFunctionAddress.
+
+    Parameters:
+      hDevice: device handle
+      pCount: POINTER(c_uint32) - number of memory pages; 0 makes this a query call
+      pPageOfflineInfo: POINTER(zes_intel_mem_page_info_exp2_t) or None - array of memory page information
+    Returns:
+      ze_result_t - return code only, memory page information is filled into pPageOfflineInfo.
+      ZE_RESULT_ERROR_UNSUPPORTED_FEATURE if no driver provides the function
+    """
+    retVal, funcPtr = getExtensionFunctionPointer(
+        "zesIntelDeviceMemoryGetPageOfflineStateExp2",
+        CFUNCTYPE(
+            ze_result_t,
+            zes_device_handle_t,
+            POINTER(c_uint32),
+            POINTER(zes_intel_mem_page_info_exp2_t),
+        ),
+    )
+    if funcPtr is None:
+        return retVal
+
+    retVal = funcPtr(hDevice, pCount, pPageOfflineInfo)
     return retVal
 
 
