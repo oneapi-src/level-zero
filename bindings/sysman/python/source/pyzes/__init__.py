@@ -225,6 +225,10 @@ class zes_info_log_instance_handle_t(c_void_p):
     pass
 
 
+class zes_info_log_decoder_context_handle_t(c_void_p):
+    pass
+
+
 class zes_firmware_handle_t(c_void_p):
     pass
 
@@ -468,6 +472,14 @@ ZES_INFO_LOG_RECORD_TYPE_EXT_ERROR_RECOVERABLE = 3
 ZES_INFO_LOG_RECORD_TYPE_EXT_ERROR_FATAL = 4
 ZES_INFO_LOG_RECORD_TYPE_EXT_FORCE_UINT32 = 0x7FFFFFFF
 
+zes_info_log_field_type_ext_t = c_int32
+ZES_INFO_LOG_FIELD_TYPE_EXT_UINT32 = 0
+ZES_INFO_LOG_FIELD_TYPE_EXT_INT64 = 1
+ZES_INFO_LOG_FIELD_TYPE_EXT_DOUBLE = 2
+ZES_INFO_LOG_FIELD_TYPE_EXT_STRING = 3
+ZES_INFO_LOG_FIELD_TYPE_EXT_RAW_BYTES = 4
+ZES_INFO_LOG_FIELD_TYPE_EXT_FORCE_UINT32 = 0x7FFFFFFF
+
 ze_result_t = c_int32
 ZE_RESULT_SUCCESS = 0
 ZE_RESULT_NOT_READY = 1
@@ -529,6 +541,7 @@ ZES_STRING_PROPERTY_SIZE = 64  # from zes_api.h
 ZE_MAX_DEVICE_NAME = 256  # from ze_api.h
 ZES_MAX_UUID_SIZE = 16  # from zes_api.h (uuid size for zes_uuid_t)
 ZES_MAX_EXTENSION_NAME = 256
+ZES_INFO_LOG_FIELD_DESC_SIZE = 256
 
 # Structure type enum values
 ZES_STRUCTURE_TYPE_DEVICE_PROPERTIES = 0x1
@@ -570,6 +583,7 @@ ZES_STRUCTURE_TYPE_PCI_CONFIG_PROPERTIES = 0x00020024
 ZES_STRUCTURE_TYPE_DRIVER_PCI_DEVICE_PROPERTIES = 0x00020025
 ZES_STRUCTURE_TYPE_DEVICE_INDEX_EXT_PROPERTIES = 0x00020026
 ZES_STRUCTURE_TYPE_DEVICE_GPU_TOPOLOGY_EXT_PROPERTIES = 0x00020027
+ZES_STRUCTURE_TYPE_INFO_LOG_DECODABLE_FIELD_INFO_EXT = 0x00020029
 
 
 ## Core ze_device UUID struct ##
@@ -1206,6 +1220,21 @@ class zes_info_log_read_status_ext_t(_PrintableStructure):
         ("hasDataToRead", ze_bool_t),
     ]
     _fmt_ = {"consumedDataSize": "%d bytes"}
+
+
+class zes_info_log_decodable_field_info_ext_t(_PrintableStructure):
+    _fields_ = [
+        ("stype", c_int32),
+        ("pNext", c_void_p),
+        ("desc", c_char * ZES_INFO_LOG_FIELD_DESC_SIZE),
+        ("name", c_char * ZES_STRING_PROPERTY_SIZE),
+        ("fieldId", c_uint32),
+        ("type", zes_info_log_field_type_ext_t),
+        ("requiredBytes", c_size_t),
+        ("elementCount", c_size_t),
+        ("versionString", c_char * ZES_STRING_PROPERTY_SIZE),
+    ]
+    _fmt_ = {"requiredBytes": "%d bytes"}
 
 
 class zes_firmware_properties_t(_PrintableStructure):
@@ -2821,6 +2850,172 @@ def zesInfoLogInstanceDeleteExt(hInfoLogInstance):
     funcPtr.restype = ze_result_t
 
     retVal = funcPtr(hInfoLogInstance)
+    return retVal
+
+
+def zesInfoLogDecoderContextCreateExt(hInfoLog, phDecoderContext):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextCreateExt(
+        zes_info_log_handle_t hInfoLog,
+        zes_info_log_decoder_context_handle_t* phDecoderContext)
+
+    Parameters:
+      hInfoLog: info log handle that the records are read from
+      phDecoderContext: POINTER(zes_info_log_decoder_context_handle_t) - created decoder context handle
+    Returns:
+      ze_result_t - return code only, decoder context handle is filled into phDecoderContext
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextCreateExt")
+    funcPtr.argtypes = [
+        zes_info_log_handle_t,
+        POINTER(zes_info_log_decoder_context_handle_t),
+    ]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(hInfoLog, phDecoderContext)
+    return retVal
+
+
+def zesInfoLogDecoderContextGetFieldInfoExt(hDecoderContext, pCount, pFieldInfos):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextGetFieldInfoExt(
+        zes_info_log_decoder_context_handle_t hDecoderContext,
+        uint32_t* pCount,
+        zes_info_log_decodable_field_info_ext_t* pFieldInfos)
+
+    Parameters:
+      hDecoderContext: decoder context handle
+      pCount: POINTER(c_uint32) - number of fields; 0 makes this a query call
+      pFieldInfos: POINTER(zes_info_log_decodable_field_info_ext_t) or None - array of field descriptions
+    Returns:
+      ze_result_t - return code only, field descriptions are filled into pFieldInfos
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextGetFieldInfoExt")
+    funcPtr.argtypes = [
+        zes_info_log_decoder_context_handle_t,
+        POINTER(c_uint32),
+        POINTER(zes_info_log_decodable_field_info_ext_t),
+    ]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(hDecoderContext, pCount, pFieldInfos)
+    return retVal
+
+
+def zesInfoLogDecoderContextDecodeStartExt(
+    hDecoderContext, size, pBuffer, recordCount, pDescriptors
+):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextDecodeStartExt(
+        zes_info_log_decoder_context_handle_t hDecoderContext,
+        uint32_t size,
+        const uint8_t* pBuffer,
+        uint32_t recordCount,
+        const zes_info_log_metadata_ext_t* pDescriptors)
+
+    The decoder context uses pBuffer and pDescriptors until
+    zesInfoLogDecoderContextDecodeStopExt is called, so both must stay alive until then.
+
+    Parameters:
+      hDecoderContext: decoder context handle
+      size: c_uint32 - size of pBuffer in bytes, as returned by the read or peek call
+      pBuffer: POINTER(c_uint8) or None - record data, as returned by the read or peek call
+      recordCount: c_uint32 - number of records, as returned by the read or peek call
+      pDescriptors: POINTER(zes_info_log_metadata_ext_t) or None - metadata of each record
+    Returns:
+      ze_result_t - return code only
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextDecodeStartExt")
+    funcPtr.argtypes = [
+        zes_info_log_decoder_context_handle_t,
+        c_uint32,
+        POINTER(c_uint8),
+        c_uint32,
+        POINTER(zes_info_log_metadata_ext_t),
+    ]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(hDecoderContext, size, pBuffer, recordCount, pDescriptors)
+    return retVal
+
+
+def zesInfoLogDecoderContextReadFieldExt(
+    hDecoderContext, fieldId, recordId, pOutBuffer, bufferLen, pBytesCopied
+):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextReadFieldExt(
+        zes_info_log_decoder_context_handle_t hDecoderContext,
+        uint32_t fieldId,
+        uint32_t recordId,
+        void* pOutBuffer,
+        size_t bufferLen,
+        size_t* pBytesCopied)
+
+    Parameters:
+      hDecoderContext: decoder context handle, which must be decoding a batch
+      fieldId: c_uint32 - fieldId of the field, from zes_info_log_decodable_field_info_ext_t
+      recordId: c_uint32 - index of the record in the batch passed to DecodeStart
+      pOutBuffer: c_void_p - buffer for the value of the field
+      bufferLen: c_size_t - size of pOutBuffer in bytes
+      pBytesCopied: POINTER(c_size_t) - number of bytes written to pOutBuffer
+    Returns:
+      ze_result_t - return code only, the value is filled into pOutBuffer
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextReadFieldExt")
+    funcPtr.argtypes = [
+        zes_info_log_decoder_context_handle_t,
+        c_uint32,
+        c_uint32,
+        c_void_p,
+        c_size_t,
+        POINTER(c_size_t),
+    ]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(
+        hDecoderContext, fieldId, recordId, pOutBuffer, bufferLen, pBytesCopied
+    )
+    return retVal
+
+
+def zesInfoLogDecoderContextDecodeStopExt(hDecoderContext):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextDecodeStopExt(
+        zes_info_log_decoder_context_handle_t hDecoderContext)
+
+    Parameters:
+      hDecoderContext: decoder context handle
+    Returns:
+      ze_result_t - return code only
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextDecodeStopExt")
+    funcPtr.argtypes = [zes_info_log_decoder_context_handle_t]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(hDecoderContext)
+    return retVal
+
+
+def zesInfoLogDecoderContextDeleteExt(hInfoLog, hDecoderContext):
+    """Wraps API:
+    ze_result_t zesInfoLogDecoderContextDeleteExt(
+        zes_info_log_handle_t hInfoLog,
+        zes_info_log_decoder_context_handle_t hDecoderContext)
+
+    Parameters:
+      hInfoLog: info log handle that the decoder context was created from
+      hDecoderContext: decoder context handle to delete
+    Returns:
+      ze_result_t - return code only
+    """
+    funcPtr = getFunctionPointerList("zesInfoLogDecoderContextDeleteExt")
+    funcPtr.argtypes = [
+        zes_info_log_handle_t,
+        zes_info_log_decoder_context_handle_t,
+    ]
+    funcPtr.restype = ze_result_t
+
+    retVal = funcPtr(hInfoLog, hDecoderContext)
     return retVal
 
 
