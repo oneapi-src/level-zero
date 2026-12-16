@@ -31,6 +31,10 @@
  those is reported, update the matching template too, or the next regeneration
  puts the old year back.
 
+ A changed file whose year is lower than on --base (most often a revert, which
+ restores the old header) is reported as "moved back". A revert is still a
+ change made this year, so the year must stay current.
+
  Exit status: 0 nothing stale, 1 stale years found (check only), 2 error.
 """
 import argparse
@@ -78,15 +82,38 @@ def is_git_checkout(repo_root):
     return os.path.realpath(top) == repo_root
 
 
-def changed_files(repo_root, base):
+def get_merge_base(repo_root, base):
     try:
-        merge_base = git(repo_root, "merge-base", base, "HEAD").strip()
+        return git(repo_root, "merge-base", base, "HEAD").strip()
     except RuntimeError as e:
         raise RuntimeError("%s\n       Fetch %s, or pass --base <ref> for your upstream branch." % (e, base))
+
+
+def changed_files(repo_root, merge_base):
     # Diffing the merge base against the working tree covers committed, staged
     # and unstaged changes in one call. Deleted files are filtered out.
     out = git(repo_root, "diff", "--name-only", "--diff-filter=ACMR", "-z", merge_base)
     return [name for name in out.split("\0") if name]
+
+
+def last_years(data):
+    """Return the last year of each Intel copyright line in the header."""
+    years = []
+    for line in data.splitlines()[:HEADER_LINES]:
+        match = COPYRIGHT_RE.search(line)
+        if match:
+            years.append(int(match.group(3) or match.group(2)))
+    return years
+
+
+def base_year(repo_root, merge_base, rel):
+    """Highest copyright year of rel at merge_base, or None (new or renamed file)."""
+    try:
+        data = subprocess.run(["git", "-C", repo_root, "show", "%s:%s" % (merge_base, rel)],
+                              capture_output=True, check=True).stdout
+    except subprocess.CalledProcessError:
+        return None
+    return max(last_years(data), default=None)
 
 
 def is_binary(data):
@@ -94,7 +121,7 @@ def is_binary(data):
 
 
 def fix_header(data, year):
-    """Return (new_data, findings); findings is a list of (line, old, new)."""
+    """Return (new_data, findings); findings is a list of (line, old, new, last)."""
     lines = data.splitlines(keepends=True)
     findings = []
     for index, line in enumerate(lines[:HEADER_LINES]):
@@ -107,12 +134,13 @@ def fix_header(data, year):
             continue
         replacement = match.group(1) + b"%d-%d" % (first, year) + match.group(4)
         lines[index] = line[:match.start()] + replacement + line[match.end():]
-        findings.append((index + 1, match.group(0).decode(), replacement.decode()))
+        findings.append((index + 1, match.group(0).decode(), replacement.decode(), last))
     return b"".join(lines), findings
 
 
 def run(args):
     repo_root = os.path.realpath(args.repo_root)
+    merge_base = None
     if args.paths:
         paths = [os.path.relpath(os.path.realpath(p), repo_root) for p in args.paths]
     elif not is_git_checkout(repo_root):
@@ -121,7 +149,8 @@ def run(args):
               % (repo_root, args.command))
         return 0
     else:
-        paths = changed_files(repo_root, args.base)
+        merge_base = get_merge_base(repo_root, args.base)
+        paths = changed_files(repo_root, merge_base)
 
     stale = 0
     for rel in sorted(set(paths)):
@@ -136,13 +165,18 @@ def run(args):
         if is_binary(data):
             continue
         new_data, findings = fix_header(data, args.year)
-        for line, old, new in findings:
+        before = base_year(repo_root, merge_base, rel) if findings and merge_base else None
+        for line, old, new, last in findings:
             stale += 1
+            kind, note = "Stale copyright year", ""
+            if before and before > last:
+                kind = "Copyright year"
+                note = " (moved back from %d; a revert must keep the current year)" % before
             if args.github:
-                print("::error file=%s,line=%d::Stale copyright year: '%s' should be '%s'. "
-                      "Run 'python3 scripts/copyright_year.py update'." % (rel, line, old, new))
+                print("::error file=%s,line=%d::%s%s: '%s' should be '%s'. "
+                      "Run 'python3 scripts/copyright_year.py update'." % (rel, line, kind, note, old, new))
             else:
-                print("%s:%d: %s -> %s" % (rel, line, old, new))
+                print("%s:%d: %s -> %s%s" % (rel, line, old, new, note))
         if findings and args.command == "update":
             with open(path, "wb") as fout:
                 fout.write(new_data)

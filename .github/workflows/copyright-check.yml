@@ -1,8 +1,9 @@
 name: Copyright Check
 
-# Fails a pull request if a file it changes still carries an old year in its
-# Intel copyright header. Only files changed by the PR are checked, so files
-# nobody touched are never flagged. To fix locally:
+# Fails a pull request if a file it changes carries an old year in its Intel
+# copyright header, including a revert that moves the year back. Only files
+# changed by the PR are checked, so files nobody touched are never flagged.
+# To fix locally:
 #   python3 scripts/copyright_year.py update
 
 on:
