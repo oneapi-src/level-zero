@@ -556,6 +556,62 @@ TEST(ExtFnCallback, DisableWithoutEnableIsSafe) {
   EXPECT_EQ(ZE_RESULT_SUCCESS, zelDisableTracingLayer());
 }
 
+// The driver owns the return value of an extension function and passes it to
+// the epilogue by value, so zelTracerSetResultReturnValue cannot override it.
+// It must report ZE_RESULT_ERROR_INVALID_ARGUMENT and leave the result as is.
+ze_result_t extEpilogSetResultStatus = ZE_RESULT_FORCE_UINT32;
+
+void ZE_APICALL epilogueSetResultCb(void* pParams, ze_result_t result,
+                                    void* pTracerUserData,
+                                    void** ppTracerInstanceUserData) {
+  epilogueCb(pParams, result, pTracerUserData, ppTracerInstanceUserData);
+  extEpilogSetResultStatus =
+      zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+}
+
+void checkExtEpilogueCannotSetResult(bool withPrologue) {
+  auto hDriver = getFirstDriver();
+  auto fn = getSampleExtFunc(hDriver);
+  ASSERT_NE(nullptr, fn);
+
+  CallbackState state;
+  auto hTracer = createTracer(&state);
+  // With a prologue the epilogue runs from the prologue's frame; without one
+  // it runs from the epilogue-only path. Both must reject the override.
+  if (withPrologue) {
+    EXPECT_EQ(ZE_RESULT_SUCCESS,
+              zelTracerDriverExtensionRegisterCallback(
+                  hTracer, hDriver, "zeSampleExtFunc", ZEL_REGISTER_PROLOGUE,
+                  prologueCb));
+  }
+  EXPECT_EQ(ZE_RESULT_SUCCESS,
+            zelTracerDriverExtensionRegisterCallback(
+                hTracer, hDriver, "zeSampleExtFunc", ZEL_REGISTER_EPILOGUE,
+                epilogueSetResultCb));
+
+  ASSERT_EQ(ZE_RESULT_SUCCESS, zelEnableTracingLayer());
+  ASSERT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+  extEpilogSetResultStatus = ZE_RESULT_FORCE_UINT32;
+  uint32_t out = 0;
+  EXPECT_EQ(ZE_RESULT_SUCCESS, fn(hDriver, 5, &out));
+
+  EXPECT_EQ(10u, out);
+  EXPECT_EQ(1, state.epilogCount);
+  EXPECT_EQ(ZE_RESULT_ERROR_INVALID_ARGUMENT, extEpilogSetResultStatus);
+
+  teardownTracer(hTracer);
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zelDisableTracingLayer());
+}
+
+TEST(ExtFnCallback, EpilogueCannotSetResultReturnValue) {
+  checkExtEpilogueCannotSetResult(true);
+}
+
+TEST(ExtFnCallback, EpilogueOnlyCannotSetResultReturnValue) {
+  checkExtEpilogueCannotSetResult(false);
+}
+
 // ---------------------------------------------------------------------------
 // Environment suite: run with ZE_ENABLE_TRACING_LAYER=1 (separate ctest entry).
 // The driver gate is opened at init; the app never calls zelEnableTracingLayer,

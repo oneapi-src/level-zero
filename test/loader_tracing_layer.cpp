@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (C) 2025 Intel Corporation
+ * Copyright (C) 2025-2026 Intel Corporation
  *
  * SPDX-License-Identifier: MIT
  *
@@ -17,6 +17,9 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -1008,6 +1011,432 @@ namespace
         EXPECT_EQ(ZE_RESULT_SUCCESS, result);
         EXPECT_EQ(2, tracingData.getZePrologueCallCount("zeDeviceGetCommandQueueGroupProperties"));
         EXPECT_EQ(2, tracingData.getZeEpilogueCallCount("zeDeviceGetCommandQueueGroupProperties"));
+
+        destroyTracer(hTracer);
+    }
+
+    // Epilogue callbacks below record what zelTracerSetResultReturnValue returned.
+    ze_result_t setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+
+    TEST_P(TracingParameterizedTest,
+           GivenEpilogueCallbackWhenSettingResultReturnValueThenCallerReceivesOverriddenValue)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](ze_device_get_command_queue_group_properties_params_t *,
+                                 ze_result_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        uint32_t queueGroupCount = 0;
+        ze_result_t result = zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN, result);
+
+        // Once the tracer is disabled the driver's own result comes back again.
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, false));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+
+        destroyTracer(hTracer);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenDynamicTracingAndEpilogueCallbackWhenSettingResultReturnValueThenCallerReceivesOverriddenValue)
+    {
+        InitMethod initMethod = GetParam();
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](ze_device_get_command_queue_group_properties_params_t *,
+                                 ze_result_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        EXPECT_EQ(ZE_RESULT_SUCCESS, enableDynamicTracing());
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        uint32_t queueGroupCount = 0;
+        ze_result_t result = zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN, result);
+
+        destroyTracer(hTracer);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, disableDynamicTracing());
+    }
+
+    // Mirrors a progress-hook use case: the prologue shortens the timeout, a first
+    // tracer stands in for a driver that is not ready yet, and a second tracer
+    // drives progress with nested (untraced) calls before reporting success.
+    int hostSyncNotReadyLeft = 0;
+    int hostSyncProgressCalls = 0;
+    uint64_t hostSyncTimeoutSeen = 0;
+
+    TEST_P(TracingParameterizedTest,
+           GivenMultipleTracersWhenEarlierEpilogueSetsResultReturnValueThenLaterEpilogueSeesItAndLastWriteWins)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        ze_context_desc_t contextDesc = {ZE_STRUCTURE_TYPE_CONTEXT_DESC, nullptr, 0};
+        ze_context_handle_t hContext = nullptr;
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextCreate(drivers[0], &contextDesc, &hContext));
+        ze_event_pool_desc_t poolDesc = {ZE_STRUCTURE_TYPE_EVENT_POOL_DESC, nullptr, ZE_EVENT_POOL_FLAG_HOST_VISIBLE, 1};
+        ze_event_pool_handle_t hPool = nullptr;
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeEventPoolCreate(hContext, &poolDesc, 0, nullptr, &hPool));
+        ze_event_desc_t eventDesc = {ZE_STRUCTURE_TYPE_EVENT_DESC, nullptr, 0, 0, 0};
+        ze_event_handle_t hEvent = nullptr;
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeEventCreate(hPool, &eventDesc, &hEvent));
+
+        auto fakeDriverEpilog = [](ze_event_host_synchronize_params_t *, ze_result_t, void *, void **) {
+            if (hostSyncNotReadyLeft > 0) {
+                --hostSyncNotReadyLeft;
+                zelTracerSetResultReturnValue(ZE_RESULT_NOT_READY);
+            }
+        };
+        auto progressProlog = [](ze_event_host_synchronize_params_t *params, ze_result_t, void *, void **) {
+            *params->ptimeout = 1000;
+        };
+        auto progressEpilog = [](ze_event_host_synchronize_params_t *params, ze_result_t result, void *, void **) {
+            hostSyncTimeoutSeen = *params->ptimeout;
+            while (result == ZE_RESULT_NOT_READY) {
+                ++hostSyncProgressCalls;
+                zeEventHostSynchronize(*params->phEvent, 1000);
+                if (hostSyncNotReadyLeft > 0)
+                    --hostSyncNotReadyLeft;
+                else
+                    result = ZE_RESULT_SUCCESS;
+            }
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_SUCCESS);
+        };
+
+        zel_tracer_handle_t hFakeDriverTracer = createTracer();
+        zel_tracer_handle_t hProgressTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerEventHostSynchronizeRegisterCallback(
+                                         hFakeDriverTracer, ZEL_REGISTER_EPILOGUE,
+                                         static_cast<ze_pfnEventHostSynchronizeCb_t>(fakeDriverEpilog)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerEventHostSynchronizeRegisterCallback(
+                                         hProgressTracer, ZEL_REGISTER_PROLOGUE,
+                                         static_cast<ze_pfnEventHostSynchronizeCb_t>(progressProlog)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerEventHostSynchronizeRegisterCallback(
+                                         hProgressTracer, ZEL_REGISTER_EPILOGUE,
+                                         static_cast<ze_pfnEventHostSynchronizeCb_t>(progressEpilog)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFakeDriverTracer, true));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hProgressTracer, true));
+
+        hostSyncNotReadyLeft = 3;
+        hostSyncProgressCalls = 0;
+        hostSyncTimeoutSeen = 0;
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeEventHostSynchronize(hEvent, UINT64_MAX));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+        EXPECT_EQ(3, hostSyncProgressCalls);
+        EXPECT_EQ(1000u, hostSyncTimeoutSeen);
+
+        destroyTracer(hFakeDriverTracer);
+        destroyTracer(hProgressTracer);
+        zeEventDestroy(hEvent);
+        zeEventPoolDestroy(hPool);
+        zeContextDestroy(hContext);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenNoEpilogueInProgressWhenSettingResultReturnValueThenInvalidArgumentIsReturnedAndResultIsUnchanged)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        EXPECT_EQ(ZE_RESULT_ERROR_INVALID_ARGUMENT, zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN));
+
+        auto prologOverride = [](ze_device_get_command_queue_group_properties_params_t *,
+                                 ze_result_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hTracer, ZEL_REGISTER_PROLOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(prologOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        setResultReturnValueStatus = ZE_RESULT_SUCCESS;
+        uint32_t queueGroupCount = 0;
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+        EXPECT_EQ(ZE_RESULT_ERROR_INVALID_ARGUMENT, setResultReturnValueStatus);
+
+        destroyTracer(hTracer);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenEpilogueOfApiNotReturningZeResultWhenSettingResultReturnValueThenInvalidArgumentIsReturned)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](zer_translate_device_handle_to_identifier_params_t *,
+                                 uint32_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerTranslateDeviceHandleToIdentifierRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<zer_pfnTranslateDeviceHandleToIdentifierCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        setResultReturnValueStatus = ZE_RESULT_SUCCESS;
+        (void)zerTranslateDeviceHandleToIdentifier(nullptr);
+        EXPECT_EQ(ZE_RESULT_ERROR_INVALID_ARGUMENT, setResultReturnValueStatus);
+
+        destroyTracer(hTracer);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenRuntimeApiReturningZeResultWhenEpilogueSetsResultReturnValueThenCallerReceivesOverriddenValue)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](zer_get_last_error_description_params_t *,
+                                 ze_result_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerGetLastErrorDescriptionRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<zer_pfnGetLastErrorDescriptionCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        const char *errorString = nullptr;
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN, zerGetLastErrorDescription(&errorString));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, false));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zerGetLastErrorDescription(&errorString));
+
+        destroyTracer(hTracer);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenExtensionApiInDdiTableWhenEpilogueSetsResultReturnValueThenCallerReceivesOverriddenValue)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](ze_device_reserve_cache_ext_params_t *,
+                                 ze_result_t, void *, void **) {
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceReserveCacheExtRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceReserveCacheExtCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        // The driver's own result is whatever it is; the override must replace it.
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, false));
+        ze_result_t driverResult = zeDeviceReserveCacheExt(devices[0], 0, 0);
+        ASSERT_NE(ZE_RESULT_ERROR_UNKNOWN, driverResult);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN, zeDeviceReserveCacheExt(devices[0], 0, 0));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, false));
+        EXPECT_EQ(driverResult, zeDeviceReserveCacheExt(devices[0], 0, 0));
+
+        destroyTracer(hTracer);
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenTwoOverridingTracersWhenFirstIsReEnabledThenItRunsLastAndItsOverrideWins)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogFirst = [](ze_device_get_command_queue_group_properties_params_t *,
+                              ze_result_t, void *, void **) {
+            zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+        };
+        auto epilogSecond = [](ze_device_get_command_queue_group_properties_params_t *,
+                               ze_result_t, void *, void **) {
+            zelTracerSetResultReturnValue(ZE_RESULT_ERROR_DEVICE_LOST);
+        };
+
+        zel_tracer_handle_t hFirst = createTracer();
+        zel_tracer_handle_t hSecond = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hFirst, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogFirst)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hSecond, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogSecond)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, true));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hSecond, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+        // Enabled first, then second: the second epilogue runs last and wins.
+        uint32_t queueGroupCount = 0;
+        EXPECT_EQ(ZE_RESULT_ERROR_DEVICE_LOST,
+                  zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+
+        // Re-enabling the first tracer moves it to the end, so it now wins.
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, false));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hFirst, true));
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN,
+                  zeDeviceGetCommandQueueGroupProperties(devices[0], &queueGroupCount, nullptr));
+
+        destroyTracer(hFirst);
+        destroyTracer(hSecond);
+    }
+
+    // The override slot is per thread. Thread A overrides its result and then
+    // stays inside its epilogue while thread B makes the same call; B must get
+    // the driver's own result and cannot reach A's slot.
+    thread_local bool isOverrideThread = false;
+    std::atomic<bool> overrideThreadInEpilogue{false};
+    std::atomic<bool> otherThreadDone{false};
+
+    bool waitFor(const std::atomic<bool> &flag) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!flag.load()) {
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            std::this_thread::yield();
+        }
+        return true;
+    }
+
+    TEST_P(TracingParameterizedTest,
+           GivenTwoThreadsWhenOneEpilogueSetsResultReturnValueThenOtherThreadResultIsUnchanged)
+    {
+        InitMethod initMethod = GetParam();
+
+        setupTracing(TracingMode::STATIC_TRACING);
+
+        std::vector<ze_driver_handle_t> drivers;
+        initializeLevelZero(initMethod, drivers);
+
+        auto epilogOverride = [](ze_device_get_command_queue_group_properties_params_t *,
+                                 ze_result_t, void *, void **) {
+            if (!isOverrideThread)
+                return;
+            setResultReturnValueStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+            overrideThreadInEpilogue = true;
+            EXPECT_TRUE(waitFor(otherThreadDone));
+        };
+
+        zel_tracer_handle_t hTracer = createTracer();
+        EXPECT_EQ(ZE_RESULT_SUCCESS,
+                  zelTracerDeviceGetCommandQueueGroupPropertiesRegisterCallback(
+                      hTracer, ZEL_REGISTER_EPILOGUE,
+                      static_cast<ze_pfnDeviceGetCommandQueueGroupPropertiesCb_t>(epilogOverride)));
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zelTracerSetEnabled(hTracer, true));
+
+        uint32_t deviceCount = 1;
+        std::vector<ze_device_handle_t> devices(deviceCount);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+        ze_device_handle_t hDevice = devices[0];
+
+        overrideThreadInEpilogue = false;
+        otherThreadDone = false;
+        setResultReturnValueStatus = ZE_RESULT_ERROR_UNKNOWN;
+        ze_result_t overrideThreadResult = ZE_RESULT_FORCE_UINT32;
+        ze_result_t otherThreadResult = ZE_RESULT_FORCE_UINT32;
+        ze_result_t otherThreadSetStatus = ZE_RESULT_FORCE_UINT32;
+
+        std::thread threadA([&]() {
+            isOverrideThread = true;
+            uint32_t count = 0;
+            overrideThreadResult = zeDeviceGetCommandQueueGroupProperties(hDevice, &count, nullptr);
+        });
+        std::thread threadB([&]() {
+            if (waitFor(overrideThreadInEpilogue)) {
+                uint32_t count = 0;
+                otherThreadResult = zeDeviceGetCommandQueueGroupProperties(hDevice, &count, nullptr);
+                otherThreadSetStatus = zelTracerSetResultReturnValue(ZE_RESULT_ERROR_UNKNOWN);
+            }
+            otherThreadDone = true;
+        });
+        threadA.join();
+        threadB.join();
+
+        EXPECT_EQ(ZE_RESULT_SUCCESS, setResultReturnValueStatus);
+        EXPECT_EQ(ZE_RESULT_ERROR_UNKNOWN, overrideThreadResult);
+        EXPECT_EQ(ZE_RESULT_SUCCESS, otherThreadResult);
+        EXPECT_EQ(ZE_RESULT_ERROR_INVALID_ARGUMENT, otherThreadSetStatus);
 
         destroyTracer(hTracer);
     }
