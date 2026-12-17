@@ -14,10 +14,22 @@
 
 #include <cfgmgr32.h>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 // Windows driver discovery helpers, declared here so unit tests can reach them in static builds.
 namespace loader {
+
+// Facts read for one present device of the Display or ComputeAccelerator (MCDM) class.
+struct DiscoveredDevice {
+    std::string driverPath;
+    bool computeAccelerator;         // false: Display class
+    zel_driver_type_t dxCoreType;    // FORCE_UINT32 if not read or absent
+    zel_driver_type_t pciClassType;  // FORCE_UINT32 if not read or absent
+};
+
+// Builds the driver list from the discovered devices: types each device and keeps one entry per library.
+std::vector<DriverLibraryPath> buildDriverList(const std::vector<DiscoveredDevice> &devices);
 
 // Adds the driver, or merges its type into an existing entry for the same library (MIXED if types differ).
 void addOrMergeDriver(std::vector<DriverLibraryPath> &drivers, DriverLibraryPath &&driver);

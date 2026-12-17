@@ -187,6 +187,32 @@ TEST_F(InitDriverUnitTest, zeInit_NoDDITablesInitialized_WhenGPUFlagOnlyAndNPUDr
     EXPECT_EQ(npuDriver.zerddiInitResult, ZE_RESULT_ERROR_UNINITIALIZED);
 }
 
+// A GPU-only zeInit must not load an NPU driver or record a failure for it,
+// so a later VPU-only zeInit still finds the NPU driver.
+TEST_F(InitDriverUnitTest, zeInit_NPUDriverStillLoads_AfterGPUOnlyCall) {
+    loader::driver_t npuDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_NPU);
+    EXPECT_EQ(ZE_RESULT_ERROR_UNINITIALIZED, loader::context->init_driver(npuDriver, ZE_INIT_FLAG_GPU_ONLY, nullptr));
+    EXPECT_EQ(nullptr, npuDriver.handle);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, npuDriver.initStatus);
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, loader::context->init_driver(npuDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr));
+    EXPECT_NE(nullptr, npuDriver.handle);
+    EXPECT_TRUE(npuDriver.ddiInitialized);
+}
+
+// A driver typed NPU at discovery that reports GPU devices is retyped from those devices.
+TEST_F(InitDriverUnitTest, driverSorting_NPUTypedDriverReportingGPUDevices_IsRetypedAsGPU) {
+    ze_init_driver_type_desc_t desc = {};
+    desc.stype = ZE_STRUCTURE_TYPE_INIT_DRIVER_TYPE_DESC;
+    desc.flags = UINT32_MAX;
+    loader::driver_vector_t drivers = {createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_NPU)};
+    ASSERT_EQ(ZE_RESULT_SUCCESS, loader::context->init_driver(drivers[0], 0, &desc));
+    ASSERT_TRUE(drivers[0].ddiInitialized);
+
+    loader::context->driverSorting(&drivers, &desc, false);
+    EXPECT_EQ(loader::ZEL_DRIVER_TYPE_DISCRETE_GPU, drivers[0].driverType);
+}
+
 // Simulates zeInit(ZE_INIT_FLAG_VPU_ONLY) when only a GPU driver is present.
 TEST_F(InitDriverUnitTest, zeInit_NoDDITablesInitialized_WhenVPUFlagOnlyAndGPUDriver) {
     loader::driver_t gpuDriver = createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_DISCRETE_GPU);

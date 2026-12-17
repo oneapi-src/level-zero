@@ -26,7 +26,7 @@
 
 namespace loader {
 
-std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID rguid);
+void collectDevicesForClass(const GUID rguid, std::vector<DiscoveredDevice> &devices);
 
 // Adds the driver, or merges its type into an existing entry for the same library so it is loaded once.
 // A library serving devices of different types (e.g. a display GPU and an NPU) becomes MIXED.
@@ -38,6 +38,19 @@ void addOrMergeDriver(std::vector<DriverLibraryPath> &drivers, DriverLibraryPath
     } else if (existing->driverType != driver.driverType) {
         existing->driverType = ZEL_DRIVER_TYPE_MIXED;
     }
+}
+
+std::vector<DriverLibraryPath> buildDriverList(const std::vector<DiscoveredDevice> &devices) {
+    // One entry per driver library: the same library can serve several devices, e.g. a display GPU
+    // and a ComputeAccelerator (MCDM) device. Separate driver packages have separate paths.
+    std::vector<DriverLibraryPath> drivers;
+    for (const auto &device : devices) {
+        const zel_driver_type_t type = device.computeAccelerator
+                                           ? resolveComputeAcceleratorType(device.dxCoreType, device.pciClassType)
+                                           : ZEL_DRIVER_TYPE_GPU;
+        addOrMergeDriver(drivers, DriverLibraryPath(device.driverPath, false, type));
+    }
+    return drivers;
 }
 
 std::vector<DriverLibraryPath> discoverEnabledDrivers() {
@@ -52,12 +65,11 @@ std::vector<DriverLibraryPath> discoverEnabledDrivers() {
     envBufferSize = GetEnvironmentVariable("ZE_ENABLE_ALT_DRIVERS", &altDrivers[0], envBufferSize);
     if (!envBufferSize) {
         // Standard drivers discovered from registry - not custom
-        // The same library can serve both a display GPU and a ComputeAccelerator (MCDM) device.
+        std::vector<DiscoveredDevice> devices;
         for (const GUID &deviceClass : {GUID_DEVCLASS_DISPLAY, GUID_DEVCLASS_COMPUTEACCELERATOR}) {
-            for (auto &driver : discoverDriversBasedOnDisplayAdapters(deviceClass)) {
-                addOrMergeDriver(enabledDrivers, std::move(driver));
-            }
+            collectDevicesForClass(deviceClass, devices);
         }
+        enabledDrivers = buildDriverList(devices);
     } else {
         // Alternative drivers from environment variable - these are custom
         std::stringstream ss(altDrivers.c_str());
@@ -318,16 +330,16 @@ std::wstring readDisplayAdaptersDeviceIdsList(const GUID rguid) {
     return deviceIdList;
 }
 
-std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID rguid) {
-    std::vector<DriverLibraryPath> enabledDrivers;
+void collectDevicesForClass(const GUID rguid, std::vector<DiscoveredDevice> &devices) {
     auto deviceIdList = readDisplayAdaptersDeviceIdsList(rguid);
     if (deviceIdList.empty()) {
-        return enabledDrivers;
+        return;
     }
 
     auto isNotDeviceListEnd = [](wchar_t *it) { return '\0' != it[0]; };
     auto getNextDeviceInList = [](wchar_t *it) { return it + wcslen(it) + 1; };
 
+    const bool computeAccelerator = (rguid == GUID_DEVCLASS_COMPUTEACCELERATOR);
     auto deviceIdIt = &*deviceIdList.begin();
     for (; isNotDeviceListEnd(deviceIdIt); deviceIdIt = getNextDeviceInList(deviceIdIt)) {
         DEVINST devinst = {};
@@ -346,22 +358,16 @@ std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID 
             continue;
         }
 
-        driverPath.customDriver = false;
-        if (rguid == GUID_DEVCLASS_DISPLAY) {
-            driverPath.driverType = ZEL_DRIVER_TYPE_GPU;
-        } else if (rguid == GUID_DEVCLASS_COMPUTEACCELERATOR) {
+        DiscoveredDevice device = {driverPath.path, computeAccelerator, ZEL_DRIVER_TYPE_FORCE_UINT32, ZEL_DRIVER_TYPE_FORCE_UINT32};
+        if (computeAccelerator) {
             // MCDM devices can be GPUs or NPUs: use the DXCore hardware type, then the PCI class code.
-            const auto dxCoreType = readDxCoreHardwareType(devinst);
-            const auto pciClassType = (ZEL_DRIVER_TYPE_FORCE_UINT32 == dxCoreType) ? readPciClassHardwareType(devinst)
-                                                                                    : ZEL_DRIVER_TYPE_FORCE_UINT32;
-            driverPath.driverType = resolveComputeAcceleratorType(dxCoreType, pciClassType);
-        } else {
-            driverPath.driverType = ZEL_DRIVER_TYPE_FORCE_UINT32;
+            device.dxCoreType = readDxCoreHardwareType(devinst);
+            if (ZEL_DRIVER_TYPE_FORCE_UINT32 == device.dxCoreType) {
+                device.pciClassType = readPciClassHardwareType(devinst);
+            }
         }
-
-        addOrMergeDriver(enabledDrivers, std::move(driverPath));
+        devices.push_back(std::move(device));
     }
-    return enabledDrivers;
 }
 
 } // namespace loader

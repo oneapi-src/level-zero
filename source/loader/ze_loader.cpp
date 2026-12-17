@@ -442,8 +442,8 @@ namespace loader
                         other = true;
                     }
                 }
-                if (driver.driverType == ZEL_DRIVER_TYPE_NPU && npu == false) {
-                    // Driver was forced to NPU but no NPU devices found, skip updating type.
+                if (driver.driverType == ZEL_DRIVER_TYPE_NPU && npu == false && integratedGPU == false && discreteGPU == false) {
+                    // Driver was typed NPU but reported no NPU or GPU devices, skip updating type.
                     continue;
                 }
                 if (integratedGPU && discreteGPU && (other || npu)) {

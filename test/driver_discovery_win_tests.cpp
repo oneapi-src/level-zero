@@ -217,6 +217,118 @@ TEST(DriverDiscoveryWinMerge, GivenMixedEntryThenFurtherTypesStayMixed) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// Whole-machine scenarios: device facts in, driver list out
+///////////////////////////////////////////////////////////////////////////////
+
+namespace {
+
+// Each driver package (INF) lives in its own DriverStore folder.
+const std::string igpuPackage = "C:\\Windows\\System32\\DriverStore\\FileRepository\\igpu.inf_amd64_1\\ze_intel_gpu64.dll";
+const std::string dgpuPackage = "C:\\Windows\\System32\\DriverStore\\FileRepository\\dgpu.inf_amd64_2\\ze_intel_gpu64.dll";
+const std::string mcdmGpuPackage = "C:\\Windows\\System32\\DriverStore\\FileRepository\\mcdm.inf_amd64_3\\ze_intel_gpu64.dll";
+const std::string npuPackage = "C:\\Windows\\System32\\DriverStore\\FileRepository\\npu.inf_amd64_4\\ze_intel_npu64.dll";
+
+DiscoveredDevice displayDevice(const std::string &path) {
+    return {path, false, noType, noType};
+}
+
+DiscoveredDevice mcdmDevice(const std::string &path, zel_driver_type_t dxCoreType, zel_driver_type_t pciClassType = noType) {
+    return {path, true, dxCoreType, pciClassType};
+}
+
+// No library may be listed twice, or its devices would be reported twice.
+void expectNoDuplicateLibraries(const std::vector<DriverLibraryPath> &drivers) {
+    for (size_t i = 0; i < drivers.size(); ++i) {
+        EXPECT_FALSE(drivers[i].customDriver);
+        for (size_t j = i + 1; j < drivers.size(); ++j) {
+            EXPECT_NE(0, _stricmp(drivers[i].path.c_str(), drivers[j].path.c_str())) << drivers[i].path;
+        }
+    }
+}
+
+} // namespace
+
+// Integrated GPU (display), discrete GPU (display), MCDM-only discrete GPU and NPU,
+// each from its own driver package: four libraries, nothing merged.
+TEST(DriverDiscoveryWinScenario, GivenIntegratedDiscreteMcdmGpuAndNpuThenFourEntries) {
+    auto drivers = buildDriverList({displayDevice(igpuPackage), displayDevice(dgpuPackage),
+                                    mcdmDevice(mcdmGpuPackage, ZEL_DRIVER_TYPE_GPU), mcdmDevice(npuPackage, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(4u, drivers.size());
+    EXPECT_EQ(igpuPackage, drivers[0].path);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[0].driverType);
+    EXPECT_EQ(dgpuPackage, drivers[1].path);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[1].driverType);
+    EXPECT_EQ(mcdmGpuPackage, drivers[2].path);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[2].driverType);
+    EXPECT_EQ(npuPackage, drivers[3].path);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_NPU, drivers[3].driverType);
+    expectNoDuplicateLibraries(drivers);
+}
+
+// Integrated GPU for display, MCDM-only discrete GPU and NPU.
+TEST(DriverDiscoveryWinScenario, GivenDisplayIntegratedGpuMcdmGpuAndNpuThenThreeEntries) {
+    auto drivers = buildDriverList({displayDevice(igpuPackage), mcdmDevice(mcdmGpuPackage, ZEL_DRIVER_TYPE_GPU),
+                                    mcdmDevice(npuPackage, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(3u, drivers.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[0].driverType);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[1].driverType);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_NPU, drivers[2].driverType);
+    expectNoDuplicateLibraries(drivers);
+}
+
+// Older NPU drivers set no DXCore hardware type; they stay NPU from the PCI class or the default.
+TEST(DriverDiscoveryWinScenario, GivenOlderNpuWithoutDxCoreThenNpu) {
+    auto byPciClass = buildDriverList({displayDevice(igpuPackage), mcdmDevice(npuPackage, noType, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(2u, byPciClass.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_NPU, byPciClass[1].driverType);
+
+    auto byDefault = buildDriverList({displayDevice(igpuPackage), mcdmDevice(npuPackage, noType, noType)});
+    ASSERT_EQ(2u, byDefault.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_NPU, byDefault[1].driverType);
+}
+
+// An MCDM GPU without the DXCore hardware type is still a GPU when its PCI class is a display controller.
+TEST(DriverDiscoveryWinScenario, GivenMcdmGpuWithoutDxCoreButDisplayPciClassThenGpu) {
+    auto drivers = buildDriverList({displayDevice(igpuPackage), mcdmDevice(mcdmGpuPackage, noType, ZEL_DRIVER_TYPE_GPU),
+                                    mcdmDevice(npuPackage, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(3u, drivers.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[1].driverType);
+    expectNoDuplicateLibraries(drivers);
+}
+
+// One package serving a display GPU and an MCDM GPU is loaded once and stays GPU.
+TEST(DriverDiscoveryWinScenario, GivenOnePackageForDisplayAndMcdmGpuThenOneGpuEntry) {
+    auto drivers = buildDriverList({displayDevice(igpuPackage), mcdmDevice(igpuPackage, ZEL_DRIVER_TYPE_GPU),
+                                    mcdmDevice(npuPackage, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(2u, drivers.size());
+    EXPECT_EQ(igpuPackage, drivers[0].path);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[0].driverType);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_NPU, drivers[1].driverType);
+    expectNoDuplicateLibraries(drivers);
+}
+
+// One package serving a display GPU and an MCDM NPU is loaded once as MIXED.
+TEST(DriverDiscoveryWinScenario, GivenOnePackageForDisplayGpuAndMcdmNpuThenOneMixedEntry) {
+    auto drivers = buildDriverList({displayDevice(igpuPackage), mcdmDevice(igpuPackage, ZEL_DRIVER_TYPE_NPU)});
+    ASSERT_EQ(1u, drivers.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_MIXED, drivers[0].driverType);
+}
+
+// Two cards bound to the same package are served by one library.
+TEST(DriverDiscoveryWinScenario, GivenTwoCardsOfOnePackageThenOneEntry) {
+    auto drivers = buildDriverList({displayDevice(dgpuPackage), displayDevice(dgpuPackage),
+                                    mcdmDevice(mcdmGpuPackage, ZEL_DRIVER_TYPE_GPU), mcdmDevice(mcdmGpuPackage, ZEL_DRIVER_TYPE_GPU)});
+    ASSERT_EQ(2u, drivers.size());
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[0].driverType);
+    EXPECT_EQ(ZEL_DRIVER_TYPE_GPU, drivers[1].driverType);
+    expectNoDuplicateLibraries(drivers);
+}
+
+TEST(DriverDiscoveryWinScenario, GivenNoDevicesThenNoEntries) {
+    EXPECT_TRUE(buildDriverList({}).empty());
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // Real Windows API paths (no Level Zero hardware needed)
 ///////////////////////////////////////////////////////////////////////////////
 
