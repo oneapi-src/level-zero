@@ -7,14 +7,17 @@
  */
 
 #include "source/loader/driver_discovery.h"
+#include "source/loader/windows/driver_discovery_win.h"
 
 #include <windows.h>
 
 #include <algorithm>
 #include <cassert>
-#include <cctype>
 #include <cfgmgr32.h>
 #include <cstring>
+#include <cwctype>
+// initguid.h must precede devpkey.h so DEVPKEY_Device_CompatibleIds is defined, not only declared.
+#include <initguid.h>
 #include <devpkey.h>
 #include <devguid.h>
 #include <iostream>
@@ -159,11 +162,35 @@ DriverLibraryPath readDriverPathForDisplayAdapter(DEVINST dnDevNode) {
     return DriverLibraryPath(driverPath, false);
 }
 
-zel_driver_type_t readDxCoreHardwareType(DEVINST dnDevNode) {
-    static constexpr char dxCoreAttributesKey[] = "DXCoreAttributes";
+zel_driver_type_t dxCoreHardwareTypeFromAttributes(const char *data, size_t dataSize) {
     // DXCORE_HARDWARE_TYPE_ATTRIBUTE_GPU and _NPU from dxcore_interface.h
     static constexpr char gpuHardwareType[] = "{B69EB219-3DED-4464-979F-A00BD4687006}";
     static constexpr char npuHardwareType[] = "{D46140C4-ADD7-451B-9E56-06FE8C3B58ED}";
+
+    for (size_t pos = 0; pos < dataSize;) {
+        const char *entry = data + pos;
+        // Registry data is not guaranteed to be NUL-terminated; an unterminated entry is invalid.
+        const char *terminator = static_cast<const char *>(memchr(entry, '\0', dataSize - pos));
+        if (nullptr == terminator) {
+            break;
+        }
+        const size_t entryLength = static_cast<size_t>(terminator - entry);
+        if (0 == entryLength) {
+            break;
+        }
+        if (0 == _stricmp(entry, gpuHardwareType)) {
+            return ZEL_DRIVER_TYPE_GPU;
+        }
+        if (0 == _stricmp(entry, npuHardwareType)) {
+            return ZEL_DRIVER_TYPE_NPU;
+        }
+        pos += entryLength + 1;
+    }
+    return ZEL_DRIVER_TYPE_FORCE_UINT32;
+}
+
+zel_driver_type_t readDxCoreHardwareType(DEVINST dnDevNode) {
+    static constexpr char dxCoreAttributesKey[] = "DXCoreAttributes";
 
     HKEY hkey = {};
     CONFIGRET configErr = CM_Open_DevNode_Key(dnDevNode, KEY_QUERY_VALUE, 0,
@@ -194,61 +221,68 @@ zel_driver_type_t readDxCoreHardwareType(DEVINST dnDevNode) {
     regOpStatus = RegCloseKey(hkey);
     assert((ERROR_SUCCESS == regOpStatus) && "RegCloseKey failed");
 
-    const char *data = attributes.data();
-    const size_t dataSize = attributes.size();
-    for (size_t pos = 0; pos < dataSize;) {
-        const char *entry = data + pos;
-        // Registry data is not guaranteed to be NUL-terminated; an unterminated entry is invalid.
-        const char *terminator = static_cast<const char *>(memchr(entry, '\0', dataSize - pos));
-        if (nullptr == terminator) {
-            break;
-        }
-        const size_t entryLength = static_cast<size_t>(terminator - entry);
-        if (0 == entryLength) {
-            break;
-        }
-        if (0 == _stricmp(entry, gpuHardwareType)) {
-            return ZEL_DRIVER_TYPE_GPU;
-        }
-        if (0 == _stricmp(entry, npuHardwareType)) {
-            return ZEL_DRIVER_TYPE_NPU;
-        }
-        pos += entryLength + 1;
-    }
-    return ZEL_DRIVER_TYPE_FORCE_UINT32;
+    return dxCoreHardwareTypeFromAttributes(attributes.data(), attributes.size());
 }
 
-// Fallback for drivers without DXCoreAttributes: a token counts only if not inside a longer word, so
-// digits may border it (e.g. "ze_intel_gpu64.dll") but letters may not (e.g. "debugpu.dll").
-zel_driver_type_t driverTypeFromFileName(const std::string &driverPath) {
-    std::string fileName = driverPath;
-    const size_t lastSeparator = fileName.find_last_of("\\/");
-    if (std::string::npos != lastSeparator) {
-        fileName = fileName.substr(lastSeparator + 1);
-    }
-    std::transform(fileName.begin(), fileName.end(), fileName.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+// PCI base class codes from the PCI Code and ID Assignment Specification.
+static constexpr long pciBaseClassDisplayController = 0x03;
+static constexpr long pciBaseClassProcessingAccelerator = 0x12;
 
-    auto hasToken = [&fileName](const char *token) {
-        const size_t tokenLength = strlen(token);
-        for (size_t pos = fileName.find(token); std::string::npos != pos; pos = fileName.find(token, pos + 1)) {
-            const size_t end = pos + tokenLength;
-            const bool startBounded = (0 == pos) || !std::isalpha(static_cast<unsigned char>(fileName[pos - 1]));
-            const bool endBounded = (fileName.size() == end) || !std::isalpha(static_cast<unsigned char>(fileName[end]));
-            if (startBounded && endBounded) {
-                return true;
-            }
+// Parses the PCI base class from a compatible ID list (e.g. "PCI\VEN_8086&CC_0380").
+// The list must end with an empty string. Returns -1 if no entry has a class code.
+long pciBaseClassFromCompatibleIds(const wchar_t *compatibleIds) {
+    for (const wchar_t *id = compatibleIds; L'\0' != id[0]; id += wcslen(id) + 1) {
+        const wchar_t *classCode = wcsstr(id, L"CC_");
+        if ((nullptr != classCode) && iswxdigit(classCode[3]) && iswxdigit(classCode[4])) {
+            const wchar_t baseClass[] = {classCode[3], classCode[4], L'\0'};
+            return wcstol(baseClass, nullptr, 16);
         }
-        return false;
-    };
+    }
+    return -1;
+}
 
-    if (hasToken("npu") || hasToken("vpu")) {
-        return ZEL_DRIVER_TYPE_NPU;
-    }
-    if (hasToken("gpu")) {
+zel_driver_type_t pciClassHardwareTypeFromCompatibleIds(const wchar_t *compatibleIds) {
+    switch (pciBaseClassFromCompatibleIds(compatibleIds)) {
+    case pciBaseClassDisplayController:
         return ZEL_DRIVER_TYPE_GPU;
+    case pciBaseClassProcessingAccelerator:
+        return ZEL_DRIVER_TYPE_NPU;
+    default:
+        return ZEL_DRIVER_TYPE_FORCE_UINT32;
     }
-    return ZEL_DRIVER_TYPE_FORCE_UINT32;
+}
+
+// Fallback for drivers without DXCoreAttributes: type the device from its PCI base class code.
+zel_driver_type_t readPciClassHardwareType(DEVINST dnDevNode) {
+    DEVPROPTYPE propertyType = {};
+    ULONG bufferSize = 0;
+    CONFIGRET configErr = CM_Get_DevNode_PropertyW(dnDevNode, &DEVPKEY_Device_CompatibleIds,
+                                                   &propertyType, nullptr, &bufferSize, 0);
+    if ((CR_BUFFER_SMALL != configErr) || (0 == bufferSize)) {
+        return ZEL_DRIVER_TYPE_FORCE_UINT32;
+    }
+
+    // Two extra zeroed elements keep the list terminated even if the data is not.
+    std::vector<wchar_t> compatibleIds(bufferSize / sizeof(wchar_t) + 2, L'\0');
+    configErr = CM_Get_DevNode_PropertyW(dnDevNode, &DEVPKEY_Device_CompatibleIds,
+                                         &propertyType, reinterpret_cast<PBYTE>(compatibleIds.data()),
+                                         &bufferSize, 0);
+    if ((CR_SUCCESS != configErr) || (DEVPROP_TYPE_STRING_LIST != propertyType)) {
+        return ZEL_DRIVER_TYPE_FORCE_UINT32;
+    }
+
+    return pciClassHardwareTypeFromCompatibleIds(compatibleIds.data());
+}
+
+zel_driver_type_t resolveComputeAcceleratorType(zel_driver_type_t dxCoreType, zel_driver_type_t pciClassType) {
+    if (ZEL_DRIVER_TYPE_FORCE_UINT32 != dxCoreType) {
+        return dxCoreType;
+    }
+    if (ZEL_DRIVER_TYPE_FORCE_UINT32 != pciClassType) {
+        return pciClassType;
+    }
+    // Older NPU drivers may provide neither marker, so NPU stays the default.
+    return ZEL_DRIVER_TYPE_NPU;
 }
 
 std::wstring readDisplayAdaptersDeviceIdsList(const GUID rguid) {
@@ -316,12 +350,11 @@ std::vector<DriverLibraryPath> discoverDriversBasedOnDisplayAdapters(const GUID 
         if (rguid == GUID_DEVCLASS_DISPLAY) {
             driverPath.driverType = ZEL_DRIVER_TYPE_GPU;
         } else if (rguid == GUID_DEVCLASS_COMPUTEACCELERATOR) {
-            // MCDM devices can be GPUs or NPUs; older NPU drivers set neither marker, so NPU stays the default.
-            auto driverType = readDxCoreHardwareType(devinst);
-            if (ZEL_DRIVER_TYPE_FORCE_UINT32 == driverType) {
-                driverType = driverTypeFromFileName(driverPath.path);
-            }
-            driverPath.driverType = (ZEL_DRIVER_TYPE_FORCE_UINT32 == driverType) ? ZEL_DRIVER_TYPE_NPU : driverType;
+            // MCDM devices can be GPUs or NPUs: use the DXCore hardware type, then the PCI class code.
+            const auto dxCoreType = readDxCoreHardwareType(devinst);
+            const auto pciClassType = (ZEL_DRIVER_TYPE_FORCE_UINT32 == dxCoreType) ? readPciClassHardwareType(devinst)
+                                                                                    : ZEL_DRIVER_TYPE_FORCE_UINT32;
+            driverPath.driverType = resolveComputeAcceleratorType(dxCoreType, pciClassType);
         } else {
             driverPath.driverType = ZEL_DRIVER_TYPE_FORCE_UINT32;
         }

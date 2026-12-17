@@ -28,6 +28,7 @@ if(WIN32)
     target_sources(${TARGET_LOADER_NAME}
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/windows/driver_discovery_win.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/windows/driver_discovery_win.h
             ${CMAKE_CURRENT_SOURCE_DIR}/windows/loader_init.cpp
     )
 else()
