@@ -562,6 +562,98 @@ TEST(
   EXPECT_GT(pDriverGetCount, 0);
 }
 
+// zesInit tests: each runs in its own ctest process (fresh init state) with the
+// single null driver, which counts the zesInit and zeInit calls it receives.
+// With one driver the loader passes calls straight through, so the driver's own
+// error code reaches the app.
+struct DriverInitCounts {
+  uint32_t zesInit = UINT32_MAX;
+  uint32_t zeInit = UINT32_MAX;
+};
+
+typedef ze_result_t (ZE_APICALL *pfnGetDriverInitCounts_t)(ze_driver_handle_t, uint32_t*, uint32_t*);
+
+DriverInitCounts readDriverInitCounts(ze_driver_handle_t hDriver, void *pfn) {
+  DriverInitCounts counts;
+  EXPECT_NE(nullptr, pfn);
+  if (pfn != nullptr) {
+    EXPECT_EQ(ZE_RESULT_SUCCESS, reinterpret_cast<pfnGetDriverInitCounts_t>(pfn)(
+                                     hDriver, &counts.zesInit, &counts.zeInit));
+  }
+  return counts;
+}
+
+// Reads the counts through sysman, so it needs a successful zesInit but no zeInit.
+DriverInitCounts getDriverInitCountsFromSysman() {
+  uint32_t count = 1;
+  zes_driver_handle_t hDriver = nullptr;
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zesDriverGet(&count, &hDriver));
+  void *pfn = nullptr;
+  EXPECT_EQ(ZE_RESULT_SUCCESS,
+            zesDriverGetExtensionFunctionAddress(hDriver, "zelTestGetDriverInitCounts", &pfn));
+  return readDriverInitCounts(hDriver, pfn);
+}
+
+// Reads the counts through the core API, so it needs a successful zeInit.
+DriverInitCounts getDriverInitCountsFromCore() {
+  uint32_t count = 1;
+  ze_driver_handle_t hDriver = nullptr;
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&count, &hDriver));
+  void *pfn = nullptr;
+  EXPECT_EQ(ZE_RESULT_SUCCESS,
+            zeDriverGetExtensionFunctionAddress(hDriver, "zelTestGetDriverInitCounts", &pfn));
+  return readDriverInitCounts(hDriver, pfn);
+}
+
+TEST(
+  LoaderZesInit,
+  GivenOnlyZesInitCalledThenDriverReceivesZesInitOnceAndNoZeInit) {
+
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zesInit(0));
+  auto counts = getDriverInitCountsFromSysman();
+  EXPECT_EQ(1u, counts.zesInit);
+  EXPECT_EQ(0u, counts.zeInit);
+}
+
+TEST(
+  LoaderZesInit,
+  GivenZesInitCalledWhenCallingZeInitAfterwardsThenBothSucceedAndDriverReceivesEachOnce) {
+
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zesInit(0));
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zeInit(0));
+  uint32_t driverCount = 0;
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&driverCount, nullptr));
+  EXPECT_GT(driverCount, 0u);
+
+  auto counts = getDriverInitCountsFromSysman();
+  EXPECT_EQ(1u, counts.zesInit);
+  EXPECT_EQ(1u, counts.zeInit);
+}
+
+TEST(
+  LoaderZesInit,
+  GivenZesInitCalledTwiceThenBothSucceedAndEachCallReachesTheDriverOnce) {
+
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zesInit(0));
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zesInit(0));
+  auto counts = getDriverInitCountsFromSysman();
+  EXPECT_EQ(2u, counts.zesInit);
+  EXPECT_EQ(0u, counts.zeInit);
+}
+
+TEST(
+  LoaderZesInit,
+  GivenDriverRejectingZesInitWhenCallingZesInitThenDriverErrorIsReturnedAndZeInitStillSucceeds) {
+
+  EXPECT_EQ(ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE, zesInit(0));
+  EXPECT_EQ(ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE, zesInit(0));
+
+  EXPECT_EQ(ZE_RESULT_SUCCESS, zeInit(0));
+  auto counts = getDriverInitCountsFromCore();
+  EXPECT_EQ(2u, counts.zesInit);
+  EXPECT_EQ(1u, counts.zeInit);
+}
+
 TEST(
   LoaderTearDown,
   GivenLoaderNotInDestructionStateWhenCallingzelCheckIsLoaderInTearDownThenFalseIsReturned) {

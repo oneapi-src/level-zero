@@ -72,6 +72,11 @@ namespace driver
         // "zelTestGetDriverTracingEnableCount" to assert the lazy-gate optimization.
         std::atomic<uint32_t> enableTracingTrueCount{0};
 
+        // Init calls that reached this driver, exposed via
+        // "zelTestGetDriverInitCounts".
+        std::atomic<uint32_t> zesInitCount{0};
+        std::atomic<uint32_t> zeInitCount{0};
+
         context_t();
         ~context_t();
 
@@ -130,6 +135,12 @@ namespace driver
     // extension-tracing gate). Resolved by name "zelTestGetDriverTracingEnableCount".
     ze_result_t ZE_APICALL zelTestGetDriverTracingEnableCount(
         ze_driver_handle_t hDriver, uint32_t* pCount );
+
+    // Test-only: returns the number of zesInit and zeInit calls that reached
+    // this driver. Resolved by name "zelTestGetDriverInitCounts" through both
+    // zeDriverGetExtensionFunctionAddress and zesDriverGetExtensionFunctionAddress.
+    ze_result_t ZE_APICALL zelTestGetDriverInitCounts(
+        ze_driver_handle_t hDriver, uint32_t* pZesInitCount, uint32_t* pZeInitCount );
 
     // Test-only: reports which loader wrapper phases are installed for a named
     // extension function. *pFlags bit0 = prologue installed, bit1 = epilogue

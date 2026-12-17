@@ -226,6 +226,26 @@ else()
   set_property(TEST tests_multi_driver_zeandzesdriverget_sort APPEND PROPERTY ENVIRONMENT "ZE_ENABLE_LOADER_DEBUG_TRACE=1;ZE_ENABLE_ALT_DRIVERS=$<TARGET_FILE:ze_null_test1>,$<TARGET_FILE:ze_null_test2>")
 endif()
 
+# zesInit must reach the driver once per application call and must not
+# initialize the core API. Each case runs with and without the legacy
+# ZES_ENABLE_SYSMAN=1 initialization.
+foreach(sysman_env "0" "1")
+  set(zes_init_env "ZE_ENABLE_LOADER_DEBUG_TRACE=1;ZE_ENABLE_NULL_DRIVER=1;ZES_ENABLE_SYSMAN=${sysman_env}")
+  foreach(zes_init_case
+      "only:GivenOnlyZesInitCalledThenDriverReceivesZesInitOnceAndNoZeInit"
+      "then_zeinit:GivenZesInitCalledWhenCallingZeInitAfterwardsThenBothSucceedAndDriverReceivesEachOnce"
+      "twice:GivenZesInitCalledTwiceThenBothSucceedAndEachCallReachesTheDriverOnce"
+      "driver_error:GivenDriverRejectingZesInitWhenCallingZesInitThenDriverErrorIsReturnedAndZeInitStillSucceeds")
+    string(REPLACE ":" ";" zes_init_case "${zes_init_case}")
+    list(GET zes_init_case 0 case_name)
+    list(GET zes_init_case 1 case_filter)
+    set(test_name tests_zesinit_${case_name}_sysman${sysman_env})
+    add_test(NAME ${test_name} COMMAND tests --gtest_filter=LoaderZesInit.${case_filter})
+    set_property(TEST ${test_name} PROPERTY ENVIRONMENT "${zes_init_env}")
+  endforeach()
+  set_property(TEST tests_zesinit_driver_error_sysman${sysman_env} APPEND PROPERTY ENVIRONMENT "ZEL_TEST_NULL_DRIVER_ZES_INIT_FAIL=1")
+endforeach()
+
 add_test(NAME tests_loader_teardown_check COMMAND tests --gtest_filter=*GivenLoaderNotInDestructionStateWhenCallingzelCheckIsLoaderInTearDownThenFalseIsReturned)
 set_property(TEST tests_loader_teardown_check PROPERTY ENVIRONMENT "ZE_ENABLE_LOADER_DEBUG_TRACE=1;ZE_ENABLE_NULL_DRIVER=1")
 

@@ -324,11 +324,10 @@ namespace ze_lib
                 return ZE_RESULT_ERROR_UNINITIALIZED;
             }
             if (sysmanOnly) {
-                auto initSysman = initialzesDdiTable.Global.pfnInit;
-                if (initSysman == nullptr) {
-                    return ZE_RESULT_ERROR_UNSUPPORTED_FEATURE;
-                }
-                result = initSysman(flags);
+                // Sysman must not initialize the core API. The zesInit wrapper
+                // forwards to the dynamic loader's zesInit after Init() returns,
+                // so calling it here too would reach the driver twice.
+                result = ZE_RESULT_SUCCESS;
             } else if (!desc) {
                 result = initLoader(flags);
             } else if (initDriversLoader != nullptr) {

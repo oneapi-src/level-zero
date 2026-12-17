@@ -37,6 +37,48 @@ namespace driver
             if( nullptr != phDrivers ) *reinterpret_cast<void**>( phDrivers ) = context.get();
             return ZE_RESULT_SUCCESS;
         };
+        zesDdiTable.Driver.pfnGetExtensionFunctionAddress = [](
+            zes_driver_handle_t,
+            const char* name,
+            void** ppFunctionAddress )
+        {
+            // Other names keep the generic behavior: success, output untouched.
+            if( nullptr != name && nullptr != ppFunctionAddress &&
+                0 == strcmp( name, "zelTestGetDriverInitCounts" ) )
+                *ppFunctionAddress = reinterpret_cast<void*>( &driver::zelTestGetDriverInitCounts );
+            return ZE_RESULT_SUCCESS;
+        };
+        //////////////////////////////////////////////////////////////////////////
+        // Counts every zesInit that reaches this driver, so tests can check that
+        // the loader forwards zesInit exactly once per application call.
+        // ZEL_TEST_NULL_DRIVER_ZES_INIT_FAIL=1 makes the driver reject zesInit.
+        // Keeps the ZEL_TEST_NULL_DRIVER_TYPE checks of the generic zesInit.
+        zesDdiTable.Global.pfnInit = []( zes_init_flags_t flags )
+        {
+            context.zesInitCount.fetch_add( 1 );
+            if( getenv_tobool( "ZEL_TEST_NULL_DRIVER_ZES_INIT_FAIL" ) )
+                return ZE_RESULT_ERROR_DEPENDENCY_UNAVAILABLE;
+            auto driver_type = getenv_string( "ZEL_TEST_NULL_DRIVER_TYPE" );
+            if( driver_type == "GPU" && !( flags & ZE_INIT_FLAG_GPU_ONLY ) )
+                return ZE_RESULT_ERROR_UNINITIALIZED;
+            if( driver_type == "NPU" && !( flags & ZE_INIT_FLAG_VPU_ONLY ) )
+                return ZE_RESULT_ERROR_UNINITIALIZED;
+            return ZE_RESULT_SUCCESS;
+        };
+
+        // Counts zeInit calls (same checks as the generic zeInit) so tests can
+        // check that zesInit does not initialize the core API.
+        zeDdiTable.Global.pfnInit = []( ze_init_flags_t flags )
+        {
+            context.zeInitCount.fetch_add( 1 );
+            auto driver_type = getenv_string( "ZEL_TEST_NULL_DRIVER_TYPE" );
+            if( driver_type == "GPU" && !( flags & ZE_INIT_FLAG_GPU_ONLY ) )
+                return ZE_RESULT_ERROR_UNINITIALIZED;
+            if( driver_type == "NPU" && !( flags & ZE_INIT_FLAG_VPU_ONLY ) )
+                return ZE_RESULT_ERROR_UNINITIALIZED;
+            return ZE_RESULT_SUCCESS;
+        };
+
         //////////////////////////////////////////////////////////////////////////
         zeDdiTable.Driver.pfnGet = [](
             uint32_t* pCount,
@@ -72,6 +114,10 @@ namespace driver
             }
             if( 0 == strcmp( name, "zelTestGetDriverTracingEnableCount" ) ) {
                 *ppFunctionAddress = reinterpret_cast<void*>( &driver::zelTestGetDriverTracingEnableCount );
+                return ZE_RESULT_SUCCESS;
+            }
+            if( 0 == strcmp( name, "zelTestGetDriverInitCounts" ) ) {
+                *ppFunctionAddress = reinterpret_cast<void*>( &driver::zelTestGetDriverInitCounts );
                 return ZE_RESULT_SUCCESS;
             }
             if( 0 == strcmp( name, "zelTestGetDriverExtensionInstallState" ) ) {
@@ -785,6 +831,19 @@ namespace driver
         if( nullptr == pCount )
             return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
         *pCount = context.enableTracingTrueCount.load();
+        return ZE_RESULT_SUCCESS;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// @brief Test-only: report how many zesInit and zeInit calls reached this
+    ///        driver.
+    ze_result_t ZE_APICALL zelTestGetDriverInitCounts(
+        ze_driver_handle_t /*hDriver*/, uint32_t* pZesInitCount, uint32_t* pZeInitCount )
+    {
+        if( nullptr == pZesInitCount || nullptr == pZeInitCount )
+            return ZE_RESULT_ERROR_INVALID_NULL_POINTER;
+        *pZesInitCount = context.zesInitCount.load();
+        *pZeInitCount = context.zeInitCount.load();
         return ZE_RESULT_SUCCESS;
     }
 

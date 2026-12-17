@@ -1,4 +1,6 @@
 # Level zero loader changelog
+## Unreleased
+* Fix: Static loader `zesInit` no longer calls `zeInit` and calls the driver's `zesInit` once per call, matching the dynamic loader. This fixes `zesInit` failing with `ZES_ENABLE_SYSMAN=1`. Behavior change: apps linked to the static loader that call only `zesInit` and then use core `ze*` APIs must also call `zeInit` or `zeInitDrivers`, as the spec requires. Before, a hidden `zeInit` made this work.
 ## v1.33.1
 * Fix: Driver extension callback tracing compatibility with legacy drivers (#507)
 ## v1.33.0
