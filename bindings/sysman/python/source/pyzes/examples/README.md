@@ -48,7 +48,7 @@ The scripts add `bindings/sysman/python/source` to `sys.path`, so they import th
 | Option | Test | APIs exercised |
 |--------|------|----------------|
 | `-D`, `--driverproperties` | Driver properties | `zesDriverGetProperties`, `zesDriverGetApiVersion`, `zesDriverGetPciDeviceProperties`, `zesDriverGetExtensionProperties`, `zesDriverGetExtensionFunctionAddress` |
-| `-g`, `--global` | Global operations | `zesDeviceGetProperties` with the `zes_device_index_ext_properties_t` and `zes_device_gpu_topology_ext_properties_t` extensions chained, `zesDeviceGetSubDevicePropertiesExp`, `zesDriverGetDeviceByUuidExp`, `zesDeviceProcessesGetState` |
+| `-g`, `--global` | Global operations | `zesDeviceGetProperties` with the `zes_device_index_ext_properties_t` and `zes_device_gpu_topology_ext_properties_t` extensions chained, `zesDeviceGetSubDevicePropertiesExp`, `zesDriverGetDeviceByUuidExp`, `zesDeviceProcessesGetState`, `zesIntelDeviceMemoryGetPageOfflineStateExp`, `zesIntelDeviceMemoryGetPageOfflineStateExp2`, `zesDeviceGetProperties` with the `zes_intel_mem_page_offline_properties_exp_t` and `zes_intel_mem_page_offline_properties_exp2_t` extensions chained |
 
 `zesDriverGetPciDeviceProperties` lists every supported device on the PCI bus, including devices with no kernel mode driver bound. A revision of `0xFF` is flagged as "device not responding". On drivers that return `ZE_RESULT_ERROR_UNSUPPORTED_FEATURE`, the test reports it as not supported instead of failing.
 

@@ -173,9 +173,11 @@ The Linux Dependencies and Windows Dependencies columns list the external librar
 | `zesInit` | Device | 0.1.0 | None | None | None |
 | `zesDriverGet` | Device | 0.1.0 | None | None | None |
 | `zesDeviceGet` | Device | 0.1.0 | None | None | None |
-| `zesDeviceGetProperties` | Device | 0.1.0 | Extensions `zes_device_index_ext_properties_t` and `zes_device_gpu_topology_ext_properties_t` since 0.1.5 | None | None |
+| `zesDeviceGetProperties` | Device | 0.1.0 | Extensions `zes_device_index_ext_properties_t` and `zes_device_gpu_topology_ext_properties_t` since 0.1.5. Experimental extensions `zes_intel_mem_page_offline_properties_exp_t` and `zes_intel_mem_page_offline_properties_exp2_t` since 0.1.6 | `libnl-genl-3` | None |
 | `zesDriverGetDeviceByUuidExp` | Device | 0.1.0 | Experimental API | None | None |
 | `zesDeviceGetSubDevicePropertiesExp` | Device | 0.1.0 | Experimental API | None | None |
+| `zesIntelDeviceMemoryGetPageOfflineStateExp` | Device | 0.1.6 | Experimental API. Windows: Not supported | None | None |
+| `zesIntelDeviceMemoryGetPageOfflineStateExp2` | Device | 0.1.6 | Experimental API. Linux: Requires superuser. Windows: Not supported | `libnl-genl-3` | None |
 | `zesDeviceProcessesGetState` | Device | 0.1.0 | None | None | None |
 | **Driver Management** |-|-|-|-|-|
 | `zesDriverGetProperties` | Driver | 0.1.4 | None | None | None |
