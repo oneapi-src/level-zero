@@ -555,6 +555,18 @@ class TestInfoLogFunctions(unittest.TestCase):
         mock_get_func.assert_called_with("zesInfoLogDecoderContextDeleteExt")
         mock_func.assert_called_once_with(info_log_handle, decoder_handle)
 
+    def test_GivenInfoLogsExtensionConstantsWhenCheckingValuesThenTheyMatchTheSpec(
+        self, mock_get_func
+    ):
+        self.assertEqual(self.pyzes.ZES_INFO_LOGS_EXT_NAME, "ZES_extension_info_logs")
+        self.assertEqual(self.pyzes.ZES_INFO_LOGS_EXT_VERSION_1_0, 0x00010000)
+        self.assertEqual(self.pyzes.ZES_INFO_LOGS_EXT_VERSION_1_1, 0x00010001)
+        self.assertEqual(
+            self.pyzes.ZES_INFO_LOGS_EXT_VERSION_CURRENT,
+            self.pyzes.ZES_INFO_LOGS_EXT_VERSION_1_1,
+        )
+        mock_get_func.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
