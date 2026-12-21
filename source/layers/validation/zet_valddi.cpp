@@ -10,6 +10,8 @@
  *
  */
 #include "ze_validation_layer.h"
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 
 // Define a macro for marking potentially unused functions
@@ -25,6 +27,47 @@
 
 namespace validation_layer
 {
+    // Helpers for array arguments and for the entry line printed with
+    // ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT.  The entry line runs before the
+    // driver, so it reads only memory holding caller input.
+
+    // Array argument: never read past the element count given by its range
+    template <typename T>
+    static std::string arrayToString(const T* arr, size_t count) {
+        if (arr == nullptr) return "nullptr";
+        if (count == 0) return loader::to_string(static_cast<const void*>(arr));
+        const size_t maxElements = 32;
+        std::string out = "{";
+        for (size_t i = 0; i < count && i < maxElements; ++i) {
+            if (i) out += ", ";
+            out += loader::to_string(arr[i]);
+        }
+        if (count > maxElements) out += ", ... (" + std::to_string(count) + " elements)";
+        return out + "}";
+    }
+
+    // [in,out] structure: only stype and the pNext chain links are input, the
+    // members (and each chain element's members) are written by the driver
+    template <typename T>
+    static auto inputStructHeaderToString(const T* desc, int) -> decltype(loader::to_string(desc->stype), std::string()) {
+        if (desc == nullptr) return "nullptr";
+        struct chain_link_t { decltype(desc->stype) stype; const void* pNext; };
+        std::string out = "{stype=" + loader::to_string(desc->stype) + ", pNext=";
+        const void* next = desc->pNext;
+        size_t depth = 0;
+        for (; next != nullptr && depth < 32; ++depth) {
+            const auto* link = static_cast<const chain_link_t*>(next);
+            out += "{stype=" + loader::to_string(link->stype) + ", pNext=";
+            next = link->pNext;
+        }
+        out += next ? loader::to_string(next) + " (chain too deep)" : std::string("nullptr");
+        return out.append(depth + 1, '}');
+    }
+    template <typename T>
+    static std::string inputStructHeaderToString(const T* desc, long) {
+        return loader::to_string(static_cast<const void*>(desc));
+    }
+
     // Generate specific logAndPropagateResult functions for each API function
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetModuleGetDebugInfo(
         ze_result_t result,
@@ -33,56 +76,104 @@ namespace validation_layer
         size_t* pSize,                                  ///< [in,out] size of debug info in bytes
         uint8_t* pDebugInfo                             ///< [in,out][optional] byte pointer to debug info
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetModuleGetDebugInfo(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "format=";
         oss << loader::to_string(format);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pDebugInfo=";
-        oss << loader::to_string(pDebugInfo);
+        if (result == ZE_RESULT_SUCCESS && pDebugInfo != nullptr) {
+            oss << loader::to_string(pDebugInfo);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pDebugInfo));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetModuleGetDebugInfo(
+        zet_module_handle_t hModule,                    ///< [in] handle of the module
+        zet_module_debug_info_format_t format,          ///< [in] debug info format requested
+        size_t* pSize,                                  ///< [in,out] size of debug info in bytes
+        uint8_t* pDebugInfo                             ///< [in,out][optional] byte pointer to debug info
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetModuleGetDebugInfo(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", format=";
+        oss << loader::to_string(format);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pDebugInfo=";
+        oss << loader::to_string(static_cast<const void*>(pDebugInfo));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDeviceGetDebugProperties(
         ze_result_t result,
         zet_device_handle_t hDevice,                    ///< [in] device handle
         zet_device_debug_properties_t* pDebugProperties ///< [in,out] query result for debug properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDeviceGetDebugProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pDebugProperties=";
-        oss << loader::to_string(pDebugProperties);
+        if (result == ZE_RESULT_SUCCESS && pDebugProperties != nullptr) {
+            oss << loader::to_string(pDebugProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pDebugProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDeviceGetDebugProperties(
+        zet_device_handle_t hDevice,                    ///< [in] device handle
+        zet_device_debug_properties_t* pDebugProperties ///< [in,out] query result for debug properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDeviceGetDebugProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pDebugProperties=";
+        oss << inputStructHeaderToString(pDebugProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugAttach(
         ze_result_t result,
@@ -90,52 +181,80 @@ namespace validation_layer
         const zet_debug_config_t* config,               ///< [in] the debug configuration
         zet_debug_session_handle_t* phDebug             ///< [out] debug session handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugAttach(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "config=";
         oss << loader::to_string(config);
-        
         oss << ", ";
         oss << "phDebug=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phDebug != nullptr) {
             oss << loader::to_string(*phDebug);
         } else {
-            oss << loader::to_string(phDebug);
+            oss << loader::to_string(static_cast<const void*>(phDebug));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugAttach(
+        zet_device_handle_t hDevice,                    ///< [in] device handle
+        const zet_debug_config_t* config,               ///< [in] the debug configuration
+        zet_debug_session_handle_t* phDebug             ///< [out] debug session handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugAttach(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", config=";
+        oss << loader::to_string(config);
+        oss << ", phDebug=";
+        oss << loader::to_string(static_cast<const void*>(phDebug));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugDetach(
         ze_result_t result,
         zet_debug_session_handle_t hDebug               ///< [in][release] debug session handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugDetach(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugDetach(
+        zet_debug_session_handle_t hDebug               ///< [in][release] debug session handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugDetach(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugReadEvent(
         ze_result_t result,
@@ -149,46 +268,70 @@ namespace validation_layer
                                                         ///< value allowed by the accuracy of those dependencies.
         zet_debug_event_t* event                        ///< [in,out] a pointer to a ::zet_debug_event_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugReadEvent(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "timeout=";
         oss << loader::to_string(timeout);
-        
         oss << ", ";
         oss << "event=";
-        oss << loader::to_string(event);
+        if (result == ZE_RESULT_SUCCESS && event != nullptr) {
+            oss << loader::to_string(event);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(event));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugReadEvent(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        uint64_t timeout,                               ///< [in] if non-zero, then indicates the maximum time (in milliseconds) to
+                                                        ///< yield before returning ::ZE_RESULT_SUCCESS or ::ZE_RESULT_NOT_READY;
+                                                        ///< if zero, then immediately returns the status of the event;
+                                                        ///< if `UINT64_MAX`, then function will not return until complete or
+                                                        ///< device is lost.
+                                                        ///< Due to external dependencies, timeout may be rounded to the closest
+                                                        ///< value allowed by the accuracy of those dependencies.
+        zet_debug_event_t* event                        ///< [in,out] a pointer to a ::zet_debug_event_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugReadEvent(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", timeout=";
+        oss << loader::to_string(timeout);
+        oss << ", event=";
+        oss << inputStructHeaderToString(event, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugAcknowledgeEvent(
         ze_result_t result,
         zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
         const zet_debug_event_t* event                  ///< [in] a pointer to a ::zet_debug_event_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugAcknowledgeEvent(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "event=";
         oss << loader::to_string(event);
@@ -196,23 +339,37 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugAcknowledgeEvent(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        const zet_debug_event_t* event                  ///< [in] a pointer to a ::zet_debug_event_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugAcknowledgeEvent(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", event=";
+        oss << loader::to_string(event);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugInterrupt(
         ze_result_t result,
         zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
         ze_device_thread_t thread                       ///< [in] the thread to interrupt
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugInterrupt(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
@@ -220,29 +377,59 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugInterrupt(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread                       ///< [in] the thread to interrupt
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugInterrupt(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugResume(
         ze_result_t result,
         zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
         ze_device_thread_t thread                       ///< [in] the thread to resume
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugResume(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugResume(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread                       ///< [in] the thread to resume
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugResume(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugReadMemory(
         ze_result_t result,
@@ -252,36 +439,60 @@ namespace validation_layer
         size_t size,                                    ///< [in] the number of bytes to read
         void* buffer                                    ///< [in,out] a buffer to hold a copy of the memory
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugReadMemory(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "buffer=";
-        oss << loader::to_string(buffer);
+        if (result == ZE_RESULT_SUCCESS && buffer != nullptr) {
+            oss << loader::to_string(buffer);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(buffer));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugReadMemory(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread,                      ///< [in] the thread identifier.
+        const zet_debug_memory_space_desc_t* desc,      ///< [in] memory space descriptor
+        size_t size,                                    ///< [in] the number of bytes to read
+        void* buffer                                    ///< [in,out] a buffer to hold a copy of the memory
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugReadMemory(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", buffer=";
+        oss << loader::to_string(static_cast<const void*>(buffer));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugWriteMemory(
         ze_result_t result,
@@ -291,36 +502,56 @@ namespace validation_layer
         size_t size,                                    ///< [in] the number of bytes to write
         const void* buffer                              ///< [in] a buffer holding the pattern to write
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugWriteMemory(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "buffer=";
         oss << loader::to_string(buffer);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugWriteMemory(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread,                      ///< [in] the thread identifier.
+        const zet_debug_memory_space_desc_t* desc,      ///< [in] memory space descriptor
+        size_t size,                                    ///< [in] the number of bytes to write
+        const void* buffer                              ///< [in] a buffer holding the pattern to write
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugWriteMemory(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", buffer=";
+        oss << loader::to_string(static_cast<const void*>(buffer));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugGetRegisterSetProperties(
         ze_result_t result,
@@ -335,29 +566,67 @@ namespace validation_layer
                                                         ///< register set properties.
                                                         ///< if count is less than the number of register set properties available,
                                                         ///< then driver shall only retrieve that number of register set properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugGetRegisterSetProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pRegisterSetProperties=";
-        oss << loader::to_string(pRegisterSetProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pRegisterSetProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pRegisterSetProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRegisterSetProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugGetRegisterSetProperties(
+        zet_device_handle_t hDevice,                    ///< [in] device handle
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of register set properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of register set properties available.
+                                                        ///< if count is greater than the number of register set properties
+                                                        ///< available, then the driver shall update the value with the correct
+                                                        ///< number of registry set properties available.
+        zet_debug_regset_properties_t* pRegisterSetProperties   ///< [in,out][optional][range(0, *pCount)] array of query results for
+                                                        ///< register set properties.
+                                                        ///< if count is less than the number of register set properties available,
+                                                        ///< then driver shall only retrieve that number of register set properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugGetRegisterSetProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRegisterSetProperties=";
+        oss << loader::to_string(static_cast<const void*>(pRegisterSetProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugGetThreadRegisterSetProperties(
         ze_result_t result,
@@ -373,33 +642,73 @@ namespace validation_layer
                                                         ///< register set properties.
                                                         ///< if count is less than the number of register set properties available,
                                                         ///< then driver shall only retrieve that number of register set properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugGetThreadRegisterSetProperties(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pRegisterSetProperties=";
-        oss << loader::to_string(pRegisterSetProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pRegisterSetProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pRegisterSetProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRegisterSetProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugGetThreadRegisterSetProperties(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread,                      ///< [in] the thread identifier specifying a single stopped thread
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of register set properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of register set properties available.
+                                                        ///< if count is greater than the number of register set properties
+                                                        ///< available, then the driver shall update the value with the correct
+                                                        ///< number of registry set properties available.
+        zet_debug_regset_properties_t* pRegisterSetProperties   ///< [in,out][optional][range(0, *pCount)] array of query results for
+                                                        ///< register set properties.
+                                                        ///< if count is less than the number of register set properties available,
+                                                        ///< then driver shall only retrieve that number of register set properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugGetThreadRegisterSetProperties(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRegisterSetProperties=";
+        oss << loader::to_string(static_cast<const void*>(pRegisterSetProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugReadRegisters(
         ze_result_t result,
@@ -414,40 +723,70 @@ namespace validation_layer
                                                         ///< type
         void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugReadRegisters(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
-        
         oss << ", ";
         oss << "type=";
         oss << loader::to_string(type);
-        
         oss << ", ";
         oss << "start=";
         oss << loader::to_string(start);
-        
         oss << ", ";
         oss << "count=";
         oss << loader::to_string(count);
-        
         oss << ", ";
         oss << "pRegisterValues=";
-        oss << loader::to_string(pRegisterValues);
+        if (result == ZE_RESULT_SUCCESS && pRegisterValues != nullptr) {
+            oss << loader::to_string(pRegisterValues);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRegisterValues));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugReadRegisters(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread,                      ///< [in] the thread identifier
+        uint32_t type,                                  ///< [in] register set type
+        uint32_t start,                                 ///< [in] the starting offset into the register state area; must be less
+                                                        ///< than the `count` member of ::zet_debug_regset_properties_t for the
+                                                        ///< type
+        uint32_t count,                                 ///< [in] the number of registers to read; start+count must be less than or
+                                                        ///< equal to the `count` member of ::zet_debug_regset_properties_t for the
+                                                        ///< type
+        void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugReadRegisters(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ", type=";
+        oss << loader::to_string(type);
+        oss << ", start=";
+        oss << loader::to_string(start);
+        oss << ", count=";
+        oss << loader::to_string(count);
+        oss << ", pRegisterValues=";
+        oss << loader::to_string(static_cast<const void*>(pRegisterValues));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDebugWriteRegisters(
         ze_result_t result,
@@ -462,40 +801,70 @@ namespace validation_layer
                                                         ///< the type
         void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDebugWriteRegisters(";
-        
-        
         oss << "hDebug=";
         oss << loader::to_string(hDebug);
-        
         oss << ", ";
         oss << "thread=";
         oss << loader::to_string(thread);
-        
         oss << ", ";
         oss << "type=";
         oss << loader::to_string(type);
-        
         oss << ", ";
         oss << "start=";
         oss << loader::to_string(start);
-        
         oss << ", ";
         oss << "count=";
         oss << loader::to_string(count);
-        
         oss << ", ";
         oss << "pRegisterValues=";
-        oss << loader::to_string(pRegisterValues);
+        if (result == ZE_RESULT_SUCCESS && pRegisterValues != nullptr) {
+            oss << loader::to_string(pRegisterValues);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRegisterValues));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDebugWriteRegisters(
+        zet_debug_session_handle_t hDebug,              ///< [in] debug session handle
+        ze_device_thread_t thread,                      ///< [in] the thread identifier
+        uint32_t type,                                  ///< [in] register set type
+        uint32_t start,                                 ///< [in] the starting offset into the register state area; must be less
+                                                        ///< than the `count` member of ::zet_debug_regset_properties_t for the
+                                                        ///< type
+        uint32_t count,                                 ///< [in] the number of registers to write; start+count must be less than
+                                                        ///< or equal to the `count` member of ::zet_debug_regset_properties_t for
+                                                        ///< the type
+        void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDebugWriteRegisters(";
+        oss << "hDebug=";
+        oss << loader::to_string(hDebug);
+        oss << ", thread=";
+        oss << loader::to_string(thread);
+        oss << ", type=";
+        oss << loader::to_string(type);
+        oss << ", start=";
+        oss << loader::to_string(start);
+        oss << ", count=";
+        oss << loader::to_string(count);
+        oss << ", pRegisterValues=";
+        oss << loader::to_string(static_cast<const void*>(pRegisterValues));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupGet(
         ze_result_t result,
@@ -509,53 +878,108 @@ namespace validation_layer
         zet_metric_group_handle_t* phMetricGroups       ///< [in,out][optional][range(0, *pCount)] array of handle of metric groups.
                                                         ///< if count is less than the number of metric groups available, then
                                                         ///< driver shall only retrieve that number of metric groups.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupGet(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phMetricGroups=";
-        oss << loader::to_string(phMetricGroups);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetricGroups != nullptr && pCount != nullptr) {
+            oss << arrayToString(phMetricGroups, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricGroups));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupGet(
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of metric groups.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric groups available.
+                                                        ///< if count is greater than the number of metric groups available, then
+                                                        ///< the driver shall update the value with the correct number of metric
+                                                        ///< groups available.
+        zet_metric_group_handle_t* phMetricGroups       ///< [in,out][optional][range(0, *pCount)] array of handle of metric groups.
+                                                        ///< if count is less than the number of metric groups available, then
+                                                        ///< driver shall only retrieve that number of metric groups.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupGet(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetricGroups=";
+        oss << loader::to_string(static_cast<const void*>(phMetricGroups));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupGetProperties(
         ze_result_t result,
         zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
         zet_metric_group_properties_t* pProperties      ///< [in,out] metric group properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupGetProperties(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupGetProperties(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        zet_metric_group_properties_t* pProperties      ///< [in,out] metric group properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupGetProperties(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupCalculateMetricValues(
         ze_result_t result,
@@ -572,41 +996,84 @@ namespace validation_layer
         zet_typed_value_t* pMetricValues                ///< [in,out][optional][range(0, *pMetricValueCount)] buffer of calculated metrics.
                                                         ///< if count is less than the number available in the raw data buffer,
                                                         ///< then driver shall only calculate that number of metric values.
+        , size_t pMetricValueCountCapacity = SIZE_MAX   ///< pMetricValueCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupCalculateMetricValues(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "type=";
         oss << loader::to_string(type);
-        
         oss << ", ";
         oss << "rawDataSize=";
         oss << loader::to_string(rawDataSize);
-        
         oss << ", ";
         oss << "pRawData=";
         oss << loader::to_string(pRawData);
-        
         oss << ", ";
         oss << "pMetricValueCount=";
-        oss << loader::to_string(pMetricValueCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pMetricValueCount != nullptr) {
+            oss << loader::to_string(pMetricValueCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricValueCount));
+        }
         oss << ", ";
         oss << "pMetricValues=";
-        oss << loader::to_string(pMetricValues);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricValues != nullptr && pMetricValueCount != nullptr) {
+            oss << arrayToString(pMetricValues, (std::min)(static_cast<size_t>(*pMetricValueCount), pMetricValueCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupCalculateMetricValues(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        zet_metric_group_calculation_type_t type,       ///< [in] calculation type to be applied on raw data
+        size_t rawDataSize,                             ///< [in] size in bytes of raw data buffer
+        const uint8_t* pRawData,                        ///< [in][range(0, rawDataSize)] buffer of raw data to calculate
+        uint32_t* pMetricValueCount,                    ///< [in,out] pointer to number of metric values calculated.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric values to be calculated.
+                                                        ///< if count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with the actual number of
+                                                        ///< metric values to be calculated.
+        zet_typed_value_t* pMetricValues                ///< [in,out][optional][range(0, *pMetricValueCount)] buffer of calculated metrics.
+                                                        ///< if count is less than the number available in the raw data buffer,
+                                                        ///< then driver shall only calculate that number of metric values.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupCalculateMetricValues(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", type=";
+        oss << loader::to_string(type);
+        oss << ", rawDataSize=";
+        oss << loader::to_string(rawDataSize);
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ", pMetricValueCount=";
+        if (pMetricValueCount != nullptr) {
+            oss << loader::to_string(*pMetricValueCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMetricValues=";
+        oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGet(
         ze_result_t result,
@@ -619,53 +1086,107 @@ namespace validation_layer
         zet_metric_handle_t* phMetrics                  ///< [in,out][optional][range(0, *pCount)] array of handle of metrics.
                                                         ///< if count is less than the number of metrics available, then driver
                                                         ///< shall only retrieve that number of metrics.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGet(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phMetrics=";
-        oss << loader::to_string(phMetrics);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetrics != nullptr && pCount != nullptr) {
+            oss << arrayToString(phMetrics, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetrics));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGet(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of metrics.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metrics available.
+                                                        ///< if count is greater than the number of metrics available, then the
+                                                        ///< driver shall update the value with the correct number of metrics available.
+        zet_metric_handle_t* phMetrics                  ///< [in,out][optional][range(0, *pCount)] array of handle of metrics.
+                                                        ///< if count is less than the number of metrics available, then driver
+                                                        ///< shall only retrieve that number of metrics.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGet(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetrics=";
+        oss << loader::to_string(static_cast<const void*>(phMetrics));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGetProperties(
         ze_result_t result,
         zet_metric_handle_t hMetric,                    ///< [in] handle of the metric
         zet_metric_properties_t* pProperties            ///< [in,out] metric properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGetProperties(";
-        
-        
         oss << "hMetric=";
         oss << loader::to_string(hMetric);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGetProperties(
+        zet_metric_handle_t hMetric,                    ///< [in] handle of the metric
+        zet_metric_properties_t* pProperties            ///< [in,out] metric properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGetProperties(";
+        oss << "hMetric=";
+        oss << loader::to_string(hMetric);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetContextActivateMetricGroups(
         ze_result_t result,
@@ -678,32 +1199,54 @@ namespace validation_layer
                                                         ///< all metrics groups must come from a different domains.
                                                         ///< metric query and metric stream must use activated metric groups.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetContextActivateMetricGroups(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "count=";
         oss << loader::to_string(count);
-        
         oss << ", ";
         oss << "phMetricGroups=";
         oss << loader::to_string(phMetricGroups);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetContextActivateMetricGroups(
+        zet_context_handle_t hContext,                  ///< [in] handle of the context object
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint32_t count,                                 ///< [in] metric group count to activate; must be 0 if `nullptr ==
+                                                        ///< phMetricGroups`
+        zet_metric_group_handle_t* phMetricGroups       ///< [in][optional][range(0, count)] handles of the metric groups to activate.
+                                                        ///< nullptr deactivates all previously used metric groups.
+                                                        ///< all metrics groups must come from a different domains.
+                                                        ///< metric query and metric stream must use activated metric groups.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetContextActivateMetricGroups(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", count=";
+        oss << loader::to_string(count);
+        oss << ", phMetricGroups=";
+        oss << arrayToString(phMetricGroups, static_cast<size_t>(count));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricStreamerOpen(
         ze_result_t result,
@@ -714,45 +1257,71 @@ namespace validation_layer
         ze_event_handle_t hNotificationEvent,           ///< [in][optional] event used for report availability notification
         zet_metric_streamer_handle_t* phMetricStreamer  ///< [out] handle of metric streamer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricStreamerOpen(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "desc=";
-        oss << loader::to_string(desc);
-        
+        if (result == ZE_RESULT_SUCCESS && desc != nullptr) {
+            oss << loader::to_string(desc);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(desc));
+        }
         oss << ", ";
         oss << "hNotificationEvent=";
         oss << loader::to_string(hNotificationEvent);
-        
         oss << ", ";
         oss << "phMetricStreamer=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phMetricStreamer != nullptr) {
             oss << loader::to_string(*phMetricStreamer);
         } else {
-            oss << loader::to_string(phMetricStreamer);
+            oss << loader::to_string(static_cast<const void*>(phMetricStreamer));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricStreamerOpen(
+        zet_context_handle_t hContext,                  ///< [in] handle of the context object
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        zet_metric_streamer_desc_t* desc,               ///< [in,out] metric streamer descriptor
+        ze_event_handle_t hNotificationEvent,           ///< [in][optional] event used for report availability notification
+        zet_metric_streamer_handle_t* phMetricStreamer  ///< [out] handle of metric streamer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricStreamerOpen(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", hNotificationEvent=";
+        oss << loader::to_string(hNotificationEvent);
+        oss << ", phMetricStreamer=";
+        oss << loader::to_string(static_cast<const void*>(phMetricStreamer));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetCommandListAppendMetricStreamerMarker(
         ze_result_t result,
@@ -760,22 +1329,19 @@ namespace validation_layer
         zet_metric_streamer_handle_t hMetricStreamer,   ///< [in] handle of the metric streamer
         uint32_t value                                  ///< [in] streamer marker value
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetCommandListAppendMetricStreamerMarker(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hMetricStreamer=";
         oss << loader::to_string(hMetricStreamer);
-        
         oss << ", ";
         oss << "value=";
         oss << loader::to_string(value);
@@ -783,24 +1349,55 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetCommandListAppendMetricStreamerMarker(
+        zet_command_list_handle_t hCommandList,         ///< [in] handle of the command list
+        zet_metric_streamer_handle_t hMetricStreamer,   ///< [in] handle of the metric streamer
+        uint32_t value                                  ///< [in] streamer marker value
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetCommandListAppendMetricStreamerMarker(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hMetricStreamer=";
+        oss << loader::to_string(hMetricStreamer);
+        oss << ", value=";
+        oss << loader::to_string(value);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricStreamerClose(
         ze_result_t result,
         zet_metric_streamer_handle_t hMetricStreamer    ///< [in][release] handle of the metric streamer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricStreamerClose(";
-        
-        
         oss << "hMetricStreamer=";
         oss << loader::to_string(hMetricStreamer);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricStreamerClose(
+        zet_metric_streamer_handle_t hMetricStreamer    ///< [in][release] handle of the metric streamer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricStreamerClose(";
+        oss << "hMetricStreamer=";
+        oss << loader::to_string(hMetricStreamer);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricStreamerReadData(
         ze_result_t result,
@@ -821,32 +1418,74 @@ namespace validation_layer
         uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing streamer
                                                         ///< reports in raw format
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricStreamerReadData(";
-        
-        
         oss << "hMetricStreamer=";
         oss << loader::to_string(hMetricStreamer);
-        
         oss << ", ";
         oss << "maxReportCount=";
         oss << loader::to_string(maxReportCount);
-        
         oss << ", ";
         oss << "pRawDataSize=";
-        oss << loader::to_string(pRawDataSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pRawDataSize != nullptr) {
+            oss << loader::to_string(pRawDataSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawDataSize));
+        }
         oss << ", ";
         oss << "pRawData=";
-        oss << loader::to_string(pRawData);
+        if (result == ZE_RESULT_SUCCESS && pRawData != nullptr) {
+            oss << loader::to_string(pRawData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawData));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricStreamerReadData(
+        zet_metric_streamer_handle_t hMetricStreamer,   ///< [in] handle of the metric streamer
+        uint32_t maxReportCount,                        ///< [in] the maximum number of reports the application wants to receive.
+                                                        ///< if `UINT32_MAX`, then function will retrieve all reports available
+        size_t* pRawDataSize,                           ///< [in,out] pointer to the size in bytes of raw data requested to read.
+                                                        ///< The driver will only retrieve the number of reports that fit into the buffer.
+                                                        ///< pRawDataSize will be updated by the driver to reflect the actual
+                                                        ///< number of bytes written into the buffer.
+                                                        ///< If the size returns the full size requested, the application may need
+                                                        ///< to issue additional reads to
+                                                        ///< retrieve any remaining reports that did not fit into the buffer.
+                                                        ///< Passing in zero size to get the required size is deprecated behavior;
+                                                        ///< for now the function returns
+                                                        ///< only the maximum buffer size regardless of how much data there is
+                                                        ///< available to be read.
+        uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing streamer
+                                                        ///< reports in raw format
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricStreamerReadData(";
+        oss << "hMetricStreamer=";
+        oss << loader::to_string(hMetricStreamer);
+        oss << ", maxReportCount=";
+        oss << loader::to_string(maxReportCount);
+        oss << ", pRawDataSize=";
+        if (pRawDataSize != nullptr) {
+            oss << loader::to_string(*pRawDataSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryPoolCreate(
         ze_result_t result,
@@ -856,60 +1495,92 @@ namespace validation_layer
         const zet_metric_query_pool_desc_t* desc,       ///< [in] metric query pool descriptor
         zet_metric_query_pool_handle_t* phMetricQueryPool   ///< [out] handle of metric query pool
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryPoolCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phMetricQueryPool=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phMetricQueryPool != nullptr) {
             oss << loader::to_string(*phMetricQueryPool);
         } else {
-            oss << loader::to_string(phMetricQueryPool);
+            oss << loader::to_string(static_cast<const void*>(phMetricQueryPool));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryPoolCreate(
+        zet_context_handle_t hContext,                  ///< [in] handle of the context object
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] metric group associated with the query object.
+        const zet_metric_query_pool_desc_t* desc,       ///< [in] metric query pool descriptor
+        zet_metric_query_pool_handle_t* phMetricQueryPool   ///< [out] handle of metric query pool
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryPoolCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phMetricQueryPool=";
+        oss << loader::to_string(static_cast<const void*>(phMetricQueryPool));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryPoolDestroy(
         ze_result_t result,
         zet_metric_query_pool_handle_t hMetricQueryPool ///< [in][release] handle of the metric query pool
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryPoolDestroy(";
-        
-        
         oss << "hMetricQueryPool=";
         oss << loader::to_string(hMetricQueryPool);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryPoolDestroy(
+        zet_metric_query_pool_handle_t hMetricQueryPool ///< [in][release] handle of the metric query pool
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryPoolDestroy(";
+        oss << "hMetricQueryPool=";
+        oss << loader::to_string(hMetricQueryPool);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryCreate(
         ze_result_t result,
@@ -917,95 +1588,149 @@ namespace validation_layer
         uint32_t index,                                 ///< [in] index of the query within the pool
         zet_metric_query_handle_t* phMetricQuery        ///< [out] handle of metric query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryCreate(";
-        
-        
         oss << "hMetricQueryPool=";
         oss << loader::to_string(hMetricQueryPool);
-        
         oss << ", ";
         oss << "index=";
         oss << loader::to_string(index);
-        
         oss << ", ";
         oss << "phMetricQuery=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phMetricQuery != nullptr) {
             oss << loader::to_string(*phMetricQuery);
         } else {
-            oss << loader::to_string(phMetricQuery);
+            oss << loader::to_string(static_cast<const void*>(phMetricQuery));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryCreate(
+        zet_metric_query_pool_handle_t hMetricQueryPool,///< [in] handle of the metric query pool
+        uint32_t index,                                 ///< [in] index of the query within the pool
+        zet_metric_query_handle_t* phMetricQuery        ///< [out] handle of metric query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryCreate(";
+        oss << "hMetricQueryPool=";
+        oss << loader::to_string(hMetricQueryPool);
+        oss << ", index=";
+        oss << loader::to_string(index);
+        oss << ", phMetricQuery=";
+        oss << loader::to_string(static_cast<const void*>(phMetricQuery));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryDestroy(
         ze_result_t result,
         zet_metric_query_handle_t hMetricQuery          ///< [in][release] handle of metric query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryDestroy(";
-        
-        
         oss << "hMetricQuery=";
         oss << loader::to_string(hMetricQuery);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryDestroy(
+        zet_metric_query_handle_t hMetricQuery          ///< [in][release] handle of metric query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryDestroy(";
+        oss << "hMetricQuery=";
+        oss << loader::to_string(hMetricQuery);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryReset(
         ze_result_t result,
         zet_metric_query_handle_t hMetricQuery          ///< [in] handle of metric query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryReset(";
-        
-        
         oss << "hMetricQuery=";
         oss << loader::to_string(hMetricQuery);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryReset(
+        zet_metric_query_handle_t hMetricQuery          ///< [in] handle of metric query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryReset(";
+        oss << "hMetricQuery=";
+        oss << loader::to_string(hMetricQuery);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetCommandListAppendMetricQueryBegin(
         ze_result_t result,
         zet_command_list_handle_t hCommandList,         ///< [in] handle of the command list
         zet_metric_query_handle_t hMetricQuery          ///< [in] handle of the metric query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetCommandListAppendMetricQueryBegin(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hMetricQuery=";
         oss << loader::to_string(hMetricQuery);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetCommandListAppendMetricQueryBegin(
+        zet_command_list_handle_t hCommandList,         ///< [in] handle of the command list
+        zet_metric_query_handle_t hMetricQuery          ///< [in] handle of the metric query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetCommandListAppendMetricQueryBegin(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hMetricQuery=";
+        oss << loader::to_string(hMetricQuery);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetCommandListAppendMetricQueryEnd(
         ze_result_t result,
@@ -1015,30 +1740,25 @@ namespace validation_layer
         uint32_t numWaitEvents,                         ///< [in] must be zero
         ze_event_handle_t* phWaitEvents                 ///< [in][mbz] must be nullptr
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetCommandListAppendMetricQueryEnd(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hMetricQuery=";
         oss << loader::to_string(hMetricQuery);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -1046,24 +1766,61 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetCommandListAppendMetricQueryEnd(
+        zet_command_list_handle_t hCommandList,         ///< [in] handle of the command list
+        zet_metric_query_handle_t hMetricQuery,         ///< [in] handle of the metric query
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in] must be zero
+        ze_event_handle_t* phWaitEvents                 ///< [in][mbz] must be nullptr
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetCommandListAppendMetricQueryEnd(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hMetricQuery=";
+        oss << loader::to_string(hMetricQuery);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << loader::to_string(phWaitEvents);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetCommandListAppendMetricMemoryBarrier(
         ze_result_t result,
         zet_command_list_handle_t hCommandList          ///< [in] handle of the command list
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetCommandListAppendMetricMemoryBarrier(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetCommandListAppendMetricMemoryBarrier(
+        zet_command_list_handle_t hCommandList          ///< [in] handle of the command list
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetCommandListAppendMetricMemoryBarrier(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricQueryGetData(
         ze_result_t result,
@@ -1078,57 +1835,106 @@ namespace validation_layer
         uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing query
                                                         ///< reports in raw format
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricQueryGetData(";
-        
-        
         oss << "hMetricQuery=";
         oss << loader::to_string(hMetricQuery);
-        
         oss << ", ";
         oss << "pRawDataSize=";
-        oss << loader::to_string(pRawDataSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pRawDataSize != nullptr) {
+            oss << loader::to_string(pRawDataSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawDataSize));
+        }
         oss << ", ";
         oss << "pRawData=";
-        oss << loader::to_string(pRawData);
+        if (result == ZE_RESULT_SUCCESS && pRawData != nullptr) {
+            oss << loader::to_string(pRawData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawData));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricQueryGetData(
+        zet_metric_query_handle_t hMetricQuery,         ///< [in] handle of the metric query
+        size_t* pRawDataSize,                           ///< [in,out] pointer to size in bytes of raw data requested to read.
+                                                        ///< if size is zero, then the driver will update the value with the total
+                                                        ///< size in bytes needed for all reports available.
+                                                        ///< if size is non-zero, then driver will only retrieve the number of
+                                                        ///< reports that fit into the buffer.
+                                                        ///< if size is larger than size needed for all reports, then driver will
+                                                        ///< update the value with the actual size needed.
+        uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing query
+                                                        ///< reports in raw format
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricQueryGetData(";
+        oss << "hMetricQuery=";
+        oss << loader::to_string(hMetricQuery);
+        oss << ", pRawDataSize=";
+        if (pRawDataSize != nullptr) {
+            oss << loader::to_string(*pRawDataSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetKernelGetProfileInfo(
         ze_result_t result,
         zet_kernel_handle_t hKernel,                    ///< [in] handle to kernel
         zet_profile_properties_t* pProfileProperties    ///< [out] pointer to profile properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetKernelGetProfileInfo(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pProfileProperties=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pProfileProperties != nullptr) {
             oss << loader::to_string(*pProfileProperties);
         } else {
-            oss << loader::to_string(pProfileProperties);
+            oss << loader::to_string(static_cast<const void*>(pProfileProperties));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetKernelGetProfileInfo(
+        zet_kernel_handle_t hKernel,                    ///< [in] handle to kernel
+        zet_profile_properties_t* pProfileProperties    ///< [out] pointer to profile properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetKernelGetProfileInfo(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pProfileProperties=";
+        oss << loader::to_string(static_cast<const void*>(pProfileProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetTracerExpCreate(
         ze_result_t result,
@@ -1136,94 +1942,134 @@ namespace validation_layer
         const zet_tracer_exp_desc_t* desc,              ///< [in] pointer to tracer descriptor
         zet_tracer_exp_handle_t* phTracer               ///< [out] pointer to handle of tracer object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetTracerExpCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phTracer=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phTracer != nullptr) {
             oss << loader::to_string(*phTracer);
         } else {
-            oss << loader::to_string(phTracer);
+            oss << loader::to_string(static_cast<const void*>(phTracer));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetTracerExpCreate(
+        zet_context_handle_t hContext,                  ///< [in] handle of the context object
+        const zet_tracer_exp_desc_t* desc,              ///< [in] pointer to tracer descriptor
+        zet_tracer_exp_handle_t* phTracer               ///< [out] pointer to handle of tracer object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetTracerExpCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phTracer=";
+        oss << loader::to_string(static_cast<const void*>(phTracer));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetTracerExpDestroy(
         ze_result_t result,
         zet_tracer_exp_handle_t hTracer                 ///< [in][release] handle of tracer object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetTracerExpDestroy(";
-        
-        
         oss << "hTracer=";
         oss << loader::to_string(hTracer);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetTracerExpDestroy(
+        zet_tracer_exp_handle_t hTracer                 ///< [in][release] handle of tracer object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetTracerExpDestroy(";
+        oss << "hTracer=";
+        oss << loader::to_string(hTracer);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetTracerExpSetPrologues(
         ze_result_t result,
         zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
         zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetTracerExpSetPrologues(";
-        
-        
         oss << "hTracer=";
         oss << loader::to_string(hTracer);
-        
         oss << ", ";
         oss << "pCoreCbs=";
         oss << loader::to_string(pCoreCbs);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetTracerExpSetPrologues(
+        zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
+        zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetTracerExpSetPrologues(";
+        oss << "hTracer=";
+        oss << loader::to_string(hTracer);
+        oss << ", pCoreCbs=";
+        oss << loader::to_string(pCoreCbs);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetTracerExpSetEpilogues(
         ze_result_t result,
         zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
         zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetTracerExpSetEpilogues(";
-        
-        
         oss << "hTracer=";
         oss << loader::to_string(hTracer);
-        
         oss << ", ";
         oss << "pCoreCbs=";
         oss << loader::to_string(pCoreCbs);
@@ -1231,29 +2077,59 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetTracerExpSetEpilogues(
+        zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
+        zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetTracerExpSetEpilogues(";
+        oss << "hTracer=";
+        oss << loader::to_string(hTracer);
+        oss << ", pCoreCbs=";
+        oss << loader::to_string(pCoreCbs);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetTracerExpSetEnabled(
         ze_result_t result,
         zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
         ze_bool_t enable                                ///< [in] enable the tracer if true; disable if false
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetTracerExpSetEnabled(";
-        
-        
         oss << "hTracer=";
         oss << loader::to_string(hTracer);
-        
         oss << ", ";
         oss << "enable=";
-        oss << loader::to_string(enable);
+        oss << loader::to_string_bool(enable);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetTracerExpSetEnabled(
+        zet_tracer_exp_handle_t hTracer,                ///< [in] handle of the tracer
+        ze_bool_t enable                                ///< [in] enable the tracer if true; disable if false
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetTracerExpSetEnabled(";
+        oss << "hTracer=";
+        oss << loader::to_string(hTracer);
+        oss << ", enable=";
+        oss << loader::to_string_bool(enable);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupCalculateMultipleMetricValuesExp(
         ze_result_t result,
@@ -1280,49 +2156,118 @@ namespace validation_layer
                                                         ///< calculated metrics.
                                                         ///< if count is less than the number available in the raw data buffer,
                                                         ///< then driver shall only calculate that number of metric values.
+        , size_t pSetCountCapacity = SIZE_MAX   ///< pSetCount on input, saved before the driver call
+        , size_t pTotalMetricValueCountCapacity = SIZE_MAX   ///< pTotalMetricValueCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupCalculateMultipleMetricValuesExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "type=";
         oss << loader::to_string(type);
-        
         oss << ", ";
         oss << "rawDataSize=";
         oss << loader::to_string(rawDataSize);
-        
         oss << ", ";
         oss << "pRawData=";
         oss << loader::to_string(pRawData);
-        
         oss << ", ";
         oss << "pSetCount=";
-        oss << loader::to_string(pSetCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pSetCount != nullptr) {
+            oss << loader::to_string(pSetCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSetCount));
+        }
         oss << ", ";
         oss << "pTotalMetricValueCount=";
-        oss << loader::to_string(pTotalMetricValueCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pTotalMetricValueCount != nullptr) {
+            oss << loader::to_string(pTotalMetricValueCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pTotalMetricValueCount));
+        }
         oss << ", ";
         oss << "pMetricCounts=";
-        oss << loader::to_string(pMetricCounts);
-        
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricCounts != nullptr && pSetCount != nullptr) {
+            oss << arrayToString(pMetricCounts, (std::min)(static_cast<size_t>(*pSetCount), pSetCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricCounts));
+        }
         oss << ", ";
         oss << "pMetricValues=";
-        oss << loader::to_string(pMetricValues);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricValues != nullptr && pTotalMetricValueCount != nullptr) {
+            oss << arrayToString(pMetricValues, (std::min)(static_cast<size_t>(*pTotalMetricValueCount), pTotalMetricValueCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupCalculateMultipleMetricValuesExp(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        zet_metric_group_calculation_type_t type,       ///< [in] calculation type to be applied on raw data
+        size_t rawDataSize,                             ///< [in] size in bytes of raw data buffer
+        const uint8_t* pRawData,                        ///< [in][range(0, rawDataSize)] buffer of raw data to calculate
+        uint32_t* pSetCount,                            ///< [in,out] pointer to number of metric sets.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric sets to be calculated.
+                                                        ///< if count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with the actual number of
+                                                        ///< metric sets to be calculated.
+        uint32_t* pTotalMetricValueCount,               ///< [in,out] pointer to number of the total number of metric values
+                                                        ///< calculated, for all metric sets.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric values to be calculated.
+                                                        ///< if count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with the actual number of
+                                                        ///< metric values to be calculated.
+        uint32_t* pMetricCounts,                        ///< [in,out][optional][range(0, *pSetCount)] buffer of metric counts per
+                                                        ///< metric set.
+        zet_typed_value_t* pMetricValues                ///< [in,out][optional][range(0, *pTotalMetricValueCount)] buffer of
+                                                        ///< calculated metrics.
+                                                        ///< if count is less than the number available in the raw data buffer,
+                                                        ///< then driver shall only calculate that number of metric values.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupCalculateMultipleMetricValuesExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", type=";
+        oss << loader::to_string(type);
+        oss << ", rawDataSize=";
+        oss << loader::to_string(rawDataSize);
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ", pSetCount=";
+        if (pSetCount != nullptr) {
+            oss << loader::to_string(*pSetCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pTotalMetricValueCount=";
+        if (pTotalMetricValueCount != nullptr) {
+            oss << loader::to_string(*pTotalMetricValueCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMetricCounts=";
+        oss << loader::to_string(static_cast<const void*>(pMetricCounts));
+        oss << ", pMetricValues=";
+        oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupGetGlobalTimestampsExp(
         ze_result_t result,
@@ -1333,42 +2278,62 @@ namespace validation_layer
                                                         ///< [out] if synchronizedWithHost is true, the timestamp is in nanoseconds.
         uint64_t* metricTimestamp                       ///< [out] Metric timestamp in tick counts.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupGetGlobalTimestampsExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "synchronizedWithHost=";
-        oss << loader::to_string(synchronizedWithHost);
-        
+        oss << loader::to_string_bool(synchronizedWithHost);
         oss << ", ";
         oss << "globalTimestamp=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && globalTimestamp != nullptr) {
             oss << loader::to_string(*globalTimestamp);
         } else {
-            oss << loader::to_string(globalTimestamp);
+            oss << loader::to_string(static_cast<const void*>(globalTimestamp));
         }
-        
         oss << ", ";
         oss << "metricTimestamp=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && metricTimestamp != nullptr) {
             oss << loader::to_string(*metricTimestamp);
         } else {
-            oss << loader::to_string(metricTimestamp);
+            oss << loader::to_string(static_cast<const void*>(metricTimestamp));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupGetGlobalTimestampsExp(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        ze_bool_t synchronizedWithHost,                 ///< [in] if set to true, the globalTimestamp will reflect the host
+                                                        ///< timestamp, else will reflect the device timestamp.
+        uint64_t* globalTimestamp,                      ///< [out] if synchronizedWithHost is false, timestamp is in tick counts.
+                                                        ///< [out] if synchronizedWithHost is true, the timestamp is in nanoseconds.
+        uint64_t* metricTimestamp                       ///< [out] Metric timestamp in tick counts.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupGetGlobalTimestampsExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", synchronizedWithHost=";
+        oss << loader::to_string_bool(synchronizedWithHost);
+        oss << ", globalTimestamp=";
+        oss << loader::to_string(static_cast<const void*>(globalTimestamp));
+        oss << ", metricTimestamp=";
+        oss << loader::to_string(static_cast<const void*>(metricTimestamp));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupGetExportDataExp(
         ze_result_t result,
@@ -1382,36 +2347,72 @@ namespace validation_layer
                                                         ///< value with the actual number of bytes necessary to store the exported data.
         uint8_t * pExportData                           ///< [in,out][optional][range(0, *pExportDataSize)] buffer of exported data.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupGetExportDataExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "pRawData=";
         oss << loader::to_string(pRawData);
-        
         oss << ", ";
         oss << "rawDataSize=";
         oss << loader::to_string(rawDataSize);
-        
         oss << ", ";
         oss << "pExportDataSize=";
-        oss << loader::to_string(pExportDataSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pExportDataSize != nullptr) {
+            oss << loader::to_string(pExportDataSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pExportDataSize));
+        }
         oss << ", ";
         oss << "pExportData=";
-        oss << loader::to_string(pExportData);
+        if (result == ZE_RESULT_SUCCESS && pExportData != nullptr) {
+            oss << loader::to_string(pExportData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pExportData));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupGetExportDataExp(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle of the metric group
+        const uint8_t* pRawData,                        ///< [in] buffer of raw data
+        size_t rawDataSize,                             ///< [in] size in bytes of raw data buffer
+        size_t* pExportDataSize,                        ///< [in,out] size in bytes of export data buffer
+                                                        ///< if size is zero, then the driver shall update the value with the
+                                                        ///< number of bytes necessary to store the exported data.
+                                                        ///< if size is greater than required, then the driver shall update the
+                                                        ///< value with the actual number of bytes necessary to store the exported data.
+        uint8_t * pExportData                           ///< [in,out][optional][range(0, *pExportDataSize)] buffer of exported data.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupGetExportDataExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", pRawData=";
+        oss << loader::to_string(pRawData);
+        oss << ", rawDataSize=";
+        oss << loader::to_string(rawDataSize);
+        oss << ", pExportDataSize=";
+        if (pExportDataSize != nullptr) {
+            oss << loader::to_string(*pExportDataSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pExportData=";
+        oss << loader::to_string(static_cast<const void*>(pExportData));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupCalculateMetricExportDataExp(
         ze_result_t result,
@@ -1439,53 +2440,124 @@ namespace validation_layer
                                                         ///< calculated metrics.
                                                         ///< if count is less than the number available in the raw data buffer,
                                                         ///< then driver shall only calculate that number of metric values.
+        , size_t pSetCountCapacity = SIZE_MAX   ///< pSetCount on input, saved before the driver call
+        , size_t pTotalMetricValueCountCapacity = SIZE_MAX   ///< pTotalMetricValueCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupCalculateMetricExportDataExp(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "type=";
         oss << loader::to_string(type);
-        
         oss << ", ";
         oss << "exportDataSize=";
         oss << loader::to_string(exportDataSize);
-        
         oss << ", ";
         oss << "pExportData=";
         oss << loader::to_string(pExportData);
-        
         oss << ", ";
         oss << "pCalculateDescriptor=";
         oss << loader::to_string(pCalculateDescriptor);
-        
         oss << ", ";
         oss << "pSetCount=";
-        oss << loader::to_string(pSetCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pSetCount != nullptr) {
+            oss << loader::to_string(pSetCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSetCount));
+        }
         oss << ", ";
         oss << "pTotalMetricValueCount=";
-        oss << loader::to_string(pTotalMetricValueCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pTotalMetricValueCount != nullptr) {
+            oss << loader::to_string(pTotalMetricValueCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pTotalMetricValueCount));
+        }
         oss << ", ";
         oss << "pMetricCounts=";
-        oss << loader::to_string(pMetricCounts);
-        
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricCounts != nullptr && pSetCount != nullptr) {
+            oss << arrayToString(pMetricCounts, (std::min)(static_cast<size_t>(*pSetCount), pSetCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricCounts));
+        }
         oss << ", ";
         oss << "pMetricValues=";
-        oss << loader::to_string(pMetricValues);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricValues != nullptr && pTotalMetricValueCount != nullptr) {
+            oss << arrayToString(pMetricValues, (std::min)(static_cast<size_t>(*pTotalMetricValueCount), pTotalMetricValueCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupCalculateMetricExportDataExp(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        zet_metric_group_calculation_type_t type,       ///< [in] calculation type to be applied on raw data
+        size_t exportDataSize,                          ///< [in] size in bytes of exported data buffer
+        const uint8_t* pExportData,                     ///< [in][range(0, exportDataSize)] buffer of exported data to calculate
+        zet_metric_calculate_exp_desc_t* pCalculateDescriptor,  ///< [in] descriptor specifying calculation specific parameters
+        uint32_t* pSetCount,                            ///< [in,out] pointer to number of metric sets.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric sets to be calculated.
+                                                        ///< if count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with the actual number of
+                                                        ///< metric sets to be calculated.
+        uint32_t* pTotalMetricValueCount,               ///< [in,out] pointer to number of the total number of metric values
+                                                        ///< calculated, for all metric sets.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric values to be calculated.
+                                                        ///< if count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with the actual number of
+                                                        ///< metric values to be calculated.
+        uint32_t* pMetricCounts,                        ///< [in,out][optional][range(0, *pSetCount)] buffer of metric counts per
+                                                        ///< metric set.
+        zet_typed_value_t* pMetricValues                ///< [in,out][optional][range(0, *pTotalMetricValueCount)] buffer of
+                                                        ///< calculated metrics.
+                                                        ///< if count is less than the number available in the raw data buffer,
+                                                        ///< then driver shall only calculate that number of metric values.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupCalculateMetricExportDataExp(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", type=";
+        oss << loader::to_string(type);
+        oss << ", exportDataSize=";
+        oss << loader::to_string(exportDataSize);
+        oss << ", pExportData=";
+        oss << loader::to_string(static_cast<const void*>(pExportData));
+        oss << ", pCalculateDescriptor=";
+        oss << loader::to_string(pCalculateDescriptor);
+        oss << ", pSetCount=";
+        if (pSetCount != nullptr) {
+            oss << loader::to_string(*pSetCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pTotalMetricValueCount=";
+        if (pTotalMetricValueCount != nullptr) {
+            oss << loader::to_string(*pTotalMetricValueCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMetricCounts=";
+        oss << loader::to_string(static_cast<const void*>(pMetricCounts));
+        oss << ", pMetricValues=";
+        oss << loader::to_string(static_cast<const void*>(pMetricValues));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricProgrammableGetExp(
         ze_result_t result,
@@ -1499,53 +2571,108 @@ namespace validation_layer
         zet_metric_programmable_exp_handle_t* phMetricProgrammables ///< [in,out][optional][range(0, *pCount)] array of handle of metric programmables.
                                                         ///< if count is less than the number of metric programmables available,
                                                         ///< then driver shall only retrieve that number of metric programmables.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricProgrammableGetExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phMetricProgrammables=";
-        oss << loader::to_string(phMetricProgrammables);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetricProgrammables != nullptr && pCount != nullptr) {
+            oss << arrayToString(phMetricProgrammables, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricProgrammables));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricProgrammableGetExp(
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of metric programmable handles.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of metric programmable handles available.
+                                                        ///< if count is greater than the number of metric programmable handles
+                                                        ///< available, then the driver shall update the value with the correct
+                                                        ///< number of metric programmable handles available.
+        zet_metric_programmable_exp_handle_t* phMetricProgrammables ///< [in,out][optional][range(0, *pCount)] array of handle of metric programmables.
+                                                        ///< if count is less than the number of metric programmables available,
+                                                        ///< then driver shall only retrieve that number of metric programmables.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricProgrammableGetExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetricProgrammables=";
+        oss << loader::to_string(static_cast<const void*>(phMetricProgrammables));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricProgrammableGetPropertiesExp(
         ze_result_t result,
         zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
         zet_metric_programmable_exp_properties_t* pProperties   ///< [in,out] properties of the metric programmable
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricProgrammableGetPropertiesExp(";
-        
-        
         oss << "hMetricProgrammable=";
         oss << loader::to_string(hMetricProgrammable);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricProgrammableGetPropertiesExp(
+        zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
+        zet_metric_programmable_exp_properties_t* pProperties   ///< [in,out] properties of the metric programmable
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricProgrammableGetPropertiesExp(";
+        oss << "hMetricProgrammable=";
+        oss << loader::to_string(hMetricProgrammable);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricProgrammableGetParamInfoExp(
         ze_result_t result,
@@ -1559,28 +2686,62 @@ namespace validation_layer
                                                         ///< if parameterCount is less than the number of parameters available,
                                                         ///< then driver shall only retrieve that number of parameter info.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricProgrammableGetParamInfoExp(";
-        
-        
         oss << "hMetricProgrammable=";
         oss << loader::to_string(hMetricProgrammable);
-        
         oss << ", ";
         oss << "pParameterCount=";
-        oss << loader::to_string(pParameterCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pParameterCount != nullptr) {
+            oss << loader::to_string(pParameterCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pParameterCount));
+        }
         oss << ", ";
         oss << "pParameterInfo=";
-        oss << loader::to_string(pParameterInfo);
+        if (result == ZE_RESULT_SUCCESS && pParameterInfo != nullptr) {
+            oss << loader::to_string(pParameterInfo);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pParameterInfo));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricProgrammableGetParamInfoExp(
+        zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
+        uint32_t* pParameterCount,                      ///< [in,out] count of the parameters to retrieve parameter info.
+                                                        ///< if value pParameterCount is greater than count of parameters
+                                                        ///< available, then pParameterCount will be updated with count of
+                                                        ///< parameters available.
+                                                        ///< The count of parameters available can be queried using ::zetMetricProgrammableGetPropertiesExp.
+        zet_metric_programmable_param_info_exp_t* pParameterInfo///< [in,out][range(1, *pParameterCount)] array of parameter info.
+                                                        ///< if parameterCount is less than the number of parameters available,
+                                                        ///< then driver shall only retrieve that number of parameter info.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricProgrammableGetParamInfoExp(";
+        oss << "hMetricProgrammable=";
+        oss << loader::to_string(hMetricProgrammable);
+        oss << ", pParameterCount=";
+        if (pParameterCount != nullptr) {
+            oss << loader::to_string(*pParameterCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pParameterInfo=";
+        oss << loader::to_string(static_cast<const void*>(pParameterInfo));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricProgrammableGetParamValueInfoExp(
         ze_result_t result,
@@ -1595,32 +2756,68 @@ namespace validation_layer
                                                         ///< if pValueInfoCount is less than the number of value info available,
                                                         ///< then driver shall only retrieve that number of value info.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricProgrammableGetParamValueInfoExp(";
-        
-        
         oss << "hMetricProgrammable=";
         oss << loader::to_string(hMetricProgrammable);
-        
         oss << ", ";
         oss << "parameterOrdinal=";
         oss << loader::to_string(parameterOrdinal);
-        
         oss << ", ";
         oss << "pValueInfoCount=";
-        oss << loader::to_string(pValueInfoCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pValueInfoCount != nullptr) {
+            oss << loader::to_string(pValueInfoCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pValueInfoCount));
+        }
         oss << ", ";
         oss << "pValueInfo=";
-        oss << loader::to_string(pValueInfo);
+        if (result == ZE_RESULT_SUCCESS && pValueInfo != nullptr) {
+            oss << loader::to_string(pValueInfo);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pValueInfo));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricProgrammableGetParamValueInfoExp(
+        zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
+        uint32_t parameterOrdinal,                      ///< [in] ordinal of the parameter in the metric programmable
+        uint32_t* pValueInfoCount,                      ///< [in,out] count of parameter value information to retrieve.
+                                                        ///< if value at pValueInfoCount is greater than count of value info
+                                                        ///< available, then pValueInfoCount will be updated with count of value
+                                                        ///< info available.
+                                                        ///< The count of parameter value info available can be queried using ::zetMetricProgrammableGetParamInfoExp.
+        zet_metric_programmable_param_value_info_exp_t* pValueInfo  ///< [in,out][range(1, *pValueInfoCount)] array of parameter value info.
+                                                        ///< if pValueInfoCount is less than the number of value info available,
+                                                        ///< then driver shall only retrieve that number of value info.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricProgrammableGetParamValueInfoExp(";
+        oss << "hMetricProgrammable=";
+        oss << loader::to_string(hMetricProgrammable);
+        oss << ", parameterOrdinal=";
+        oss << loader::to_string(parameterOrdinal);
+        oss << ", pValueInfoCount=";
+        if (pValueInfoCount != nullptr) {
+            oss << loader::to_string(*pValueInfoCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pValueInfo=";
+        oss << loader::to_string(static_cast<const void*>(pValueInfo));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricCreateFromProgrammableExp2(
         ze_result_t result,
@@ -1641,45 +2838,93 @@ namespace validation_layer
         zet_metric_handle_t* phMetricHandles            ///< [in,out][optional][range(0,*pMetricHandleCount)] array of handle of metrics.
                                                         ///< if count is less than the number of metrics available, then driver
                                                         ///< shall only retrieve that number of metric handles.
+        , size_t pMetricHandleCountCapacity = SIZE_MAX   ///< pMetricHandleCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricCreateFromProgrammableExp2(";
-        
-        
         oss << "hMetricProgrammable=";
         oss << loader::to_string(hMetricProgrammable);
-        
         oss << ", ";
         oss << "parameterCount=";
         oss << loader::to_string(parameterCount);
-        
         oss << ", ";
         oss << "pParameterValues=";
         oss << loader::to_string(pParameterValues);
-        
         oss << ", ";
         oss << "pName=";
         oss << loader::to_string(pName);
-        
         oss << ", ";
         oss << "pDescription=";
         oss << loader::to_string(pDescription);
-        
         oss << ", ";
         oss << "pMetricHandleCount=";
-        oss << loader::to_string(pMetricHandleCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pMetricHandleCount != nullptr) {
+            oss << loader::to_string(pMetricHandleCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricHandleCount));
+        }
         oss << ", ";
         oss << "phMetricHandles=";
-        oss << loader::to_string(phMetricHandles);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetricHandles != nullptr && pMetricHandleCount != nullptr) {
+            oss << arrayToString(phMetricHandles, (std::min)(static_cast<size_t>(*pMetricHandleCount), pMetricHandleCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricHandles));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricCreateFromProgrammableExp2(
+        zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
+        uint32_t parameterCount,                        ///< [in] Count of parameters to set.
+        zet_metric_programmable_param_value_exp_t* pParameterValues,///< [in] list of parameter values to be set.
+        const char* pName,                              ///< [in] pointer to metric name to be used. Must point to a
+                                                        ///< null-terminated character array no longer than ::ZET_MAX_METRIC_NAME.
+        const char* pDescription,                       ///< [in] pointer to metric description to be used. Must point to a
+                                                        ///< null-terminated character array no longer than
+                                                        ///< ::ZET_MAX_METRIC_DESCRIPTION.
+        uint32_t* pMetricHandleCount,                   ///< [in,out] Pointer to the number of metric handles.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< number of metric handles available for this programmable.
+                                                        ///< if count is greater than the number of metric handles available, then
+                                                        ///< the driver shall update the value with the correct number of metric
+                                                        ///< handles available.
+        zet_metric_handle_t* phMetricHandles            ///< [in,out][optional][range(0,*pMetricHandleCount)] array of handle of metrics.
+                                                        ///< if count is less than the number of metrics available, then driver
+                                                        ///< shall only retrieve that number of metric handles.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricCreateFromProgrammableExp2(";
+        oss << "hMetricProgrammable=";
+        oss << loader::to_string(hMetricProgrammable);
+        oss << ", parameterCount=";
+        oss << loader::to_string(parameterCount);
+        oss << ", pParameterValues=";
+        oss << loader::to_string(static_cast<const void*>(pParameterValues));
+        oss << ", pName=";
+        oss << loader::to_string(pName);
+        oss << ", pDescription=";
+        oss << loader::to_string(pDescription);
+        oss << ", pMetricHandleCount=";
+        if (pMetricHandleCount != nullptr) {
+            oss << loader::to_string(*pMetricHandleCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetricHandles=";
+        oss << loader::to_string(static_cast<const void*>(phMetricHandles));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricCreateFromProgrammableExp(
         ze_result_t result,
@@ -1700,45 +2945,93 @@ namespace validation_layer
         zet_metric_handle_t* phMetricHandles            ///< [in,out][optional][range(0,*pMetricHandleCount)] array of handle of metrics.
                                                         ///< if count is less than the number of metrics available, then driver
                                                         ///< shall only retrieve that number of metric handles.
+        , size_t pMetricHandleCountCapacity = SIZE_MAX   ///< pMetricHandleCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricCreateFromProgrammableExp(";
-        
-        
         oss << "hMetricProgrammable=";
         oss << loader::to_string(hMetricProgrammable);
-        
         oss << ", ";
         oss << "pParameterValues=";
         oss << loader::to_string(pParameterValues);
-        
         oss << ", ";
         oss << "parameterCount=";
         oss << loader::to_string(parameterCount);
-        
         oss << ", ";
         oss << "pName=";
         oss << loader::to_string(pName);
-        
         oss << ", ";
         oss << "pDescription=";
         oss << loader::to_string(pDescription);
-        
         oss << ", ";
         oss << "pMetricHandleCount=";
-        oss << loader::to_string(pMetricHandleCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pMetricHandleCount != nullptr) {
+            oss << loader::to_string(pMetricHandleCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricHandleCount));
+        }
         oss << ", ";
         oss << "phMetricHandles=";
-        oss << loader::to_string(phMetricHandles);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetricHandles != nullptr && pMetricHandleCount != nullptr) {
+            oss << arrayToString(phMetricHandles, (std::min)(static_cast<size_t>(*pMetricHandleCount), pMetricHandleCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricHandles));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricCreateFromProgrammableExp(
+        zet_metric_programmable_exp_handle_t hMetricProgrammable,   ///< [in] handle of the metric programmable
+        zet_metric_programmable_param_value_exp_t* pParameterValues,///< [in] list of parameter values to be set.
+        uint32_t parameterCount,                        ///< [in] Count of parameters to set.
+        const char* pName,                              ///< [in] pointer to metric name to be used. Must point to a
+                                                        ///< null-terminated character array no longer than ::ZET_MAX_METRIC_NAME.
+        const char* pDescription,                       ///< [in] pointer to metric description to be used. Must point to a
+                                                        ///< null-terminated character array no longer than
+                                                        ///< ::ZET_MAX_METRIC_DESCRIPTION.
+        uint32_t* pMetricHandleCount,                   ///< [in,out] Pointer to the number of metric handles.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< number of metric handles available for this programmable.
+                                                        ///< if count is greater than the number of metric handles available, then
+                                                        ///< the driver shall update the value with the correct number of metric
+                                                        ///< handles available.
+        zet_metric_handle_t* phMetricHandles            ///< [in,out][optional][range(0,*pMetricHandleCount)] array of handle of metrics.
+                                                        ///< if count is less than the number of metrics available, then driver
+                                                        ///< shall only retrieve that number of metric handles.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricCreateFromProgrammableExp(";
+        oss << "hMetricProgrammable=";
+        oss << loader::to_string(hMetricProgrammable);
+        oss << ", pParameterValues=";
+        oss << loader::to_string(static_cast<const void*>(pParameterValues));
+        oss << ", parameterCount=";
+        oss << loader::to_string(parameterCount);
+        oss << ", pName=";
+        oss << loader::to_string(pName);
+        oss << ", pDescription=";
+        oss << loader::to_string(pDescription);
+        oss << ", pMetricHandleCount=";
+        if (pMetricHandleCount != nullptr) {
+            oss << loader::to_string(*pMetricHandleCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetricHandles=";
+        oss << loader::to_string(static_cast<const void*>(phMetricHandles));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDeviceCreateMetricGroupsFromMetricsExp(
         ze_result_t result,
@@ -1763,45 +3056,97 @@ namespace validation_layer
         zet_metric_group_handle_t* phMetricGroup        ///< [in,out][optional][range(0, *pMetricGroupCount)] array of handle of
                                                         ///< metric group handles.
                                                         ///< Created Metric group handles.
+        , size_t pMetricGroupCountCapacity = SIZE_MAX   ///< pMetricGroupCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDeviceCreateMetricGroupsFromMetricsExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "metricCount=";
         oss << loader::to_string(metricCount);
-        
         oss << ", ";
         oss << "phMetrics=";
         oss << loader::to_string(phMetrics);
-        
         oss << ", ";
         oss << "pMetricGroupNamePrefix=";
         oss << loader::to_string(pMetricGroupNamePrefix);
-        
         oss << ", ";
         oss << "pDescription=";
         oss << loader::to_string(pDescription);
-        
         oss << ", ";
         oss << "pMetricGroupCount=";
-        oss << loader::to_string(pMetricGroupCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pMetricGroupCount != nullptr) {
+            oss << loader::to_string(pMetricGroupCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricGroupCount));
+        }
         oss << ", ";
         oss << "phMetricGroup=";
-        oss << loader::to_string(phMetricGroup);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetricGroup != nullptr && pMetricGroupCount != nullptr) {
+            oss << arrayToString(phMetricGroup, (std::min)(static_cast<size_t>(*pMetricGroupCount), pMetricGroupCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricGroup));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDeviceCreateMetricGroupsFromMetricsExp(
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device.
+        uint32_t metricCount,                           ///< [in] number of metric handles.
+        zet_metric_handle_t* phMetrics,                 ///< [in][range(0, metricCount)] array of metric handles to be added to the
+                                                        ///< metric groups.
+        const char * pMetricGroupNamePrefix,            ///< [in] prefix to the name created for the metric groups. Must point to a
+                                                        ///< null-terminated character array no longer than
+                                                        ///< ::ZET_MAX_METRIC_GROUP_NAME_PREFIX_EXP.
+        const char * pDescription,                      ///< [in] pointer to description of the metric groups. Must point to a
+                                                        ///< null-terminated character array no longer than
+                                                        ///< ::ZET_MAX_METRIC_GROUP_DESCRIPTION.
+        uint32_t * pMetricGroupCount,                   ///< [in,out] pointer to the number of metric group handles to be created.
+                                                        ///< if pMetricGroupCount is zero, then the driver shall update the value
+                                                        ///< with the maximum possible number of metric group handles that could be created.
+                                                        ///< if pMetricGroupCount is greater than the number of metric group
+                                                        ///< handles that could be created, then the driver shall update the value
+                                                        ///< with the correct number of metric group handles generated.
+                                                        ///< if pMetricGroupCount is lesser than the number of metric group handles
+                                                        ///< that could be created, then ::ZE_RESULT_ERROR_INVALID_ARGUMENT is returned.
+        zet_metric_group_handle_t* phMetricGroup        ///< [in,out][optional][range(0, *pMetricGroupCount)] array of handle of
+                                                        ///< metric group handles.
+                                                        ///< Created Metric group handles.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDeviceCreateMetricGroupsFromMetricsExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", metricCount=";
+        oss << loader::to_string(metricCount);
+        oss << ", phMetrics=";
+        oss << arrayToString(phMetrics, static_cast<size_t>(metricCount));
+        oss << ", pMetricGroupNamePrefix=";
+        oss << loader::to_string(pMetricGroupNamePrefix);
+        oss << ", pDescription=";
+        oss << loader::to_string(pDescription);
+        oss << ", pMetricGroupCount=";
+        if (pMetricGroupCount != nullptr) {
+            oss << loader::to_string(*pMetricGroupCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetricGroup=";
+        oss << loader::to_string(static_cast<const void*>(phMetricGroup));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupCreateExp(
         ze_result_t result,
@@ -1814,36 +3159,63 @@ namespace validation_layer
         zet_metric_group_sampling_type_flags_t samplingType,///< [in] Sampling type for the metric group.
         zet_metric_group_handle_t* phMetricGroup        ///< [in,out] Created Metric group handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupCreateExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pName=";
         oss << loader::to_string(pName);
-        
         oss << ", ";
         oss << "pDescription=";
         oss << loader::to_string(pDescription);
-        
         oss << ", ";
         oss << "samplingType=";
-        oss << loader::to_string(samplingType);
-        
+        oss << loader::zet_metric_group_sampling_type_flags_to_string(samplingType);
         oss << ", ";
         oss << "phMetricGroup=";
-        oss << loader::to_string(phMetricGroup);
+        if (result == ZE_RESULT_SUCCESS && phMetricGroup != nullptr) {
+            oss << loader::to_string(phMetricGroup);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricGroup));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupCreateExp(
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        const char* pName,                              ///< [in] pointer to metric group name. Must point to a null-terminated
+                                                        ///< character array no longer than ::ZET_MAX_METRIC_GROUP_NAME.
+        const char* pDescription,                       ///< [in] pointer to metric group description. Must point to a
+                                                        ///< null-terminated character array no longer than
+                                                        ///< ::ZET_MAX_METRIC_GROUP_DESCRIPTION.
+        zet_metric_group_sampling_type_flags_t samplingType,///< [in] Sampling type for the metric group.
+        zet_metric_group_handle_t* phMetricGroup        ///< [in,out] Created Metric group handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupCreateExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pName=";
+        oss << loader::to_string(pName);
+        oss << ", pDescription=";
+        oss << loader::to_string(pDescription);
+        oss << ", samplingType=";
+        oss << loader::zet_metric_group_sampling_type_flags_to_string(samplingType);
+        oss << ", phMetricGroup=";
+        oss << loader::to_string(static_cast<const void*>(phMetricGroup));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupAddMetricExp(
         ze_result_t result,
@@ -1856,51 +3228,86 @@ namespace validation_layer
         char* pErrorString                              ///< [in,out][optional][range(0, *pErrorStringSize)] Error string.
                                                         ///< if *pErrorStringSize is less than the length of the error string
                                                         ///< available, then driver shall only retrieve that length of error string.
+        , size_t pErrorStringSizeCapacity = SIZE_MAX   ///< pErrorStringSize on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupAddMetricExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "hMetric=";
         oss << loader::to_string(hMetric);
-        
         oss << ", ";
         oss << "pErrorStringSize=";
-        oss << loader::to_string(pErrorStringSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pErrorStringSize != nullptr) {
+            oss << loader::to_string(pErrorStringSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pErrorStringSize));
+        }
         oss << ", ";
         oss << "pErrorString=";
-        oss << loader::to_string(pErrorString);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pErrorString != nullptr && pErrorStringSize != nullptr) {
+            oss << loader::to_string_chars(pErrorString, (std::min)(static_cast<size_t>(*pErrorStringSize), pErrorStringSizeCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pErrorString));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupAddMetricExp(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] Handle of the metric group
+        zet_metric_handle_t hMetric,                    ///< [in] Metric to be added to the group.
+        size_t * pErrorStringSize,                      ///< [in,out][optional] Size of the error string to query, if an error was
+                                                        ///< reported during adding the metric handle.
+                                                        ///< if *pErrorStringSize is zero, then the driver shall update the value
+                                                        ///< with the size of the error string in bytes.
+        char* pErrorString                              ///< [in,out][optional][range(0, *pErrorStringSize)] Error string.
+                                                        ///< if *pErrorStringSize is less than the length of the error string
+                                                        ///< available, then driver shall only retrieve that length of error string.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupAddMetricExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", hMetric=";
+        oss << loader::to_string(hMetric);
+        oss << ", pErrorStringSize=";
+        if (pErrorStringSize != nullptr) {
+            oss << loader::to_string(*pErrorStringSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pErrorString=";
+        oss << loader::to_string(static_cast<const void*>(pErrorString));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupRemoveMetricExp(
         ze_result_t result,
         zet_metric_group_handle_t hMetricGroup,         ///< [in] Handle of the metric group
         zet_metric_handle_t hMetric                     ///< [in] Metric handle to be removed from the metric group.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupRemoveMetricExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "hMetric=";
         oss << loader::to_string(hMetric);
@@ -1908,62 +3315,114 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupRemoveMetricExp(
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] Handle of the metric group
+        zet_metric_handle_t hMetric                     ///< [in] Metric handle to be removed from the metric group.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupRemoveMetricExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", hMetric=";
+        oss << loader::to_string(hMetric);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupCloseExp(
         ze_result_t result,
         zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupCloseExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupCloseExp(
+        zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupCloseExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricGroupDestroyExp(
         ze_result_t result,
         zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricGroupDestroyExp(";
-        
-        
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricGroupDestroyExp(
+        zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricGroupDestroyExp(";
+        oss << "hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricDestroyExp(
         ze_result_t result,
         zet_metric_handle_t hMetric                     ///< [in] Handle of the metric to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricDestroyExp(";
-        
-        
         oss << "hMetric=";
         oss << loader::to_string(hMetric);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricDestroyExp(
+        zet_metric_handle_t hMetric                     ///< [in] Handle of the metric to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricDestroyExp(";
+        oss << "hMetric=";
+        oss << loader::to_string(hMetric);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDeviceGetConcurrentMetricGroupsExp(
         ze_result_t result,
@@ -1977,41 +3436,73 @@ namespace validation_layer
                                                         ///< The value of this parameter could be used to determine the number of
                                                         ///< replays necessary.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDeviceGetConcurrentMetricGroupsExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "metricGroupCount=";
         oss << loader::to_string(metricGroupCount);
-        
         oss << ", ";
         oss << "phMetricGroups=";
-        oss << loader::to_string(phMetricGroups);
-        
+        if (result == ZE_RESULT_SUCCESS && phMetricGroups != nullptr) {
+            oss << loader::to_string(phMetricGroups);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetricGroups));
+        }
         oss << ", ";
         oss << "pMetricGroupsCountPerConcurrentGroup=";
-        oss << loader::to_string(pMetricGroupsCountPerConcurrentGroup);
-        
+        if (result == ZE_RESULT_SUCCESS && pMetricGroupsCountPerConcurrentGroup != nullptr) {
+            oss << loader::to_string(pMetricGroupsCountPerConcurrentGroup);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricGroupsCountPerConcurrentGroup));
+        }
         oss << ", ";
         oss << "pConcurrentGroupCount=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pConcurrentGroupCount != nullptr) {
             oss << loader::to_string(*pConcurrentGroupCount);
         } else {
-            oss << loader::to_string(pConcurrentGroupCount);
+            oss << loader::to_string(static_cast<const void*>(pConcurrentGroupCount));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDeviceGetConcurrentMetricGroupsExp(
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint32_t metricGroupCount,                      ///< [in] metric group count
+        zet_metric_group_handle_t * phMetricGroups,     ///< [in,out] metrics groups to be re-arranged to be sets of concurrent
+                                                        ///< groups
+        uint32_t * pMetricGroupsCountPerConcurrentGroup,///< [in,out][optional][*pConcurrentGroupCount] count of metric groups per
+                                                        ///< concurrent group.
+        uint32_t * pConcurrentGroupCount                ///< [out] number of concurrent groups.
+                                                        ///< The value of this parameter could be used to determine the number of
+                                                        ///< replays necessary.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDeviceGetConcurrentMetricGroupsExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", metricGroupCount=";
+        oss << loader::to_string(metricGroupCount);
+        oss << ", phMetricGroups=";
+        oss << loader::to_string(static_cast<const void*>(phMetricGroups));
+        oss << ", pMetricGroupsCountPerConcurrentGroup=";
+        oss << loader::to_string(static_cast<const void*>(pMetricGroupsCountPerConcurrentGroup));
+        oss << ", pConcurrentGroupCount=";
+        oss << loader::to_string(static_cast<const void*>(pConcurrentGroupCount));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerCreateExp(
         ze_result_t result,
@@ -2026,68 +3517,111 @@ namespace validation_layer
                                                         ///< HW event buffer being overrun
         zet_metric_tracer_exp_handle_t* phMetricTracer  ///< [out] handle of the metric tracer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerCreateExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "metricGroupCount=";
         oss << loader::to_string(metricGroupCount);
-        
         oss << ", ";
         oss << "phMetricGroups=";
         oss << loader::to_string(phMetricGroups);
-        
         oss << ", ";
         oss << "desc=";
-        oss << loader::to_string(desc);
-        
+        if (result == ZE_RESULT_SUCCESS && desc != nullptr) {
+            oss << loader::to_string(desc);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(desc));
+        }
         oss << ", ";
         oss << "hNotificationEvent=";
         oss << loader::to_string(hNotificationEvent);
-        
         oss << ", ";
         oss << "phMetricTracer=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phMetricTracer != nullptr) {
             oss << loader::to_string(*phMetricTracer);
         } else {
-            oss << loader::to_string(phMetricTracer);
+            oss << loader::to_string(static_cast<const void*>(phMetricTracer));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerCreateExp(
+        zet_context_handle_t hContext,                  ///< [in] handle of the context object
+        zet_device_handle_t hDevice,                    ///< [in] handle of the device
+        uint32_t metricGroupCount,                      ///< [in] metric group count
+        zet_metric_group_handle_t* phMetricGroups,      ///< [in][range(0, metricGroupCount )] handles of the metric groups to
+                                                        ///< trace
+        zet_metric_tracer_exp_desc_t* desc,             ///< [in,out] metric tracer descriptor
+        ze_event_handle_t hNotificationEvent,           ///< [in][optional] event used for report availability notification. Note:
+                                                        ///< If buffer is not drained when the event it flagged, there is a risk of
+                                                        ///< HW event buffer being overrun
+        zet_metric_tracer_exp_handle_t* phMetricTracer  ///< [out] handle of the metric tracer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricTracerCreateExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", metricGroupCount=";
+        oss << loader::to_string(metricGroupCount);
+        oss << ", phMetricGroups=";
+        oss << arrayToString(phMetricGroups, static_cast<size_t>(metricGroupCount));
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", hNotificationEvent=";
+        oss << loader::to_string(hNotificationEvent);
+        oss << ", phMetricTracer=";
+        oss << loader::to_string(static_cast<const void*>(phMetricTracer));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerDestroyExp(
         ze_result_t result,
         zet_metric_tracer_exp_handle_t hMetricTracer    ///< [in] handle of the metric tracer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerDestroyExp(";
-        
-        
         oss << "hMetricTracer=";
         oss << loader::to_string(hMetricTracer);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerDestroyExp(
+        zet_metric_tracer_exp_handle_t hMetricTracer    ///< [in] handle of the metric tracer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricTracerDestroyExp(";
+        oss << "hMetricTracer=";
+        oss << loader::to_string(hMetricTracer);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerEnableExp(
         ze_result_t result,
@@ -2095,27 +3629,45 @@ namespace validation_layer
         ze_bool_t synchronous                           ///< [in] request synchronous behavior. Confirmation of successful
                                                         ///< asynchronous operation is done by calling ::zetMetricTracerReadDataExp()
                                                         ///< and checking the return status: ::ZE_RESULT_NOT_READY will be returned
-                                                        ///< when the tracer is inactive. ::ZE_RESULT_SUCCESS will be returned 
+                                                        ///< when the tracer is inactive. ::ZE_RESULT_SUCCESS will be returned
                                                         ///< when the tracer is active.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerEnableExp(";
-        
-        
         oss << "hMetricTracer=";
         oss << loader::to_string(hMetricTracer);
-        
         oss << ", ";
         oss << "synchronous=";
-        oss << loader::to_string(synchronous);
+        oss << loader::to_string_bool(synchronous);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerEnableExp(
+        zet_metric_tracer_exp_handle_t hMetricTracer,   ///< [in] handle of the metric tracer
+        ze_bool_t synchronous                           ///< [in] request synchronous behavior. Confirmation of successful
+                                                        ///< asynchronous operation is done by calling ::zetMetricTracerReadDataExp()
+                                                        ///< and checking the return status: ::ZE_RESULT_NOT_READY will be returned
+                                                        ///< when the tracer is inactive. ::ZE_RESULT_SUCCESS will be returned
+                                                        ///< when the tracer is active.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricTracerEnableExp(";
+        oss << "hMetricTracer=";
+        oss << loader::to_string(hMetricTracer);
+        oss << ", synchronous=";
+        oss << loader::to_string_bool(synchronous);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerDisableExp(
         ze_result_t result,
@@ -2123,28 +3675,47 @@ namespace validation_layer
         ze_bool_t synchronous                           ///< [in] request synchronous behavior. Confirmation of successful
                                                         ///< asynchronous operation is done by calling ::zetMetricTracerReadDataExp()
                                                         ///< and checking the return status: ::ZE_RESULT_SUCCESS will be returned
-                                                        ///< when the tracer is active or when it is inactive but still has data. 
+                                                        ///< when the tracer is active or when it is inactive but still has data.
                                                         ///< ::ZE_RESULT_NOT_READY will be returned when the tracer is inactive and
                                                         ///< has no more data to be retrieved.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerDisableExp(";
-        
-        
         oss << "hMetricTracer=";
         oss << loader::to_string(hMetricTracer);
-        
         oss << ", ";
         oss << "synchronous=";
-        oss << loader::to_string(synchronous);
+        oss << loader::to_string_bool(synchronous);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerDisableExp(
+        zet_metric_tracer_exp_handle_t hMetricTracer,   ///< [in] handle of the metric tracer
+        ze_bool_t synchronous                           ///< [in] request synchronous behavior. Confirmation of successful
+                                                        ///< asynchronous operation is done by calling ::zetMetricTracerReadDataExp()
+                                                        ///< and checking the return status: ::ZE_RESULT_SUCCESS will be returned
+                                                        ///< when the tracer is active or when it is inactive but still has data.
+                                                        ///< ::ZE_RESULT_NOT_READY will be returned when the tracer is inactive and
+                                                        ///< has no more data to be retrieved.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricTracerDisableExp(";
+        oss << "hMetricTracer=";
+        oss << loader::to_string(hMetricTracer);
+        oss << ", synchronous=";
+        oss << loader::to_string_bool(synchronous);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerReadDataExp(
         ze_result_t result,
@@ -2159,135 +3730,343 @@ namespace validation_layer
         uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing tracer
                                                         ///< data in raw format
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerReadDataExp(";
-        
-        
         oss << "hMetricTracer=";
         oss << loader::to_string(hMetricTracer);
-        
         oss << ", ";
         oss << "pRawDataSize=";
-        oss << loader::to_string(pRawDataSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pRawDataSize != nullptr) {
+            oss << loader::to_string(pRawDataSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawDataSize));
+        }
         oss << ", ";
         oss << "pRawData=";
-        oss << loader::to_string(pRawData);
+        if (result == ZE_RESULT_SUCCESS && pRawData != nullptr) {
+            oss << loader::to_string(pRawData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawData));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerReadDataExp(
+        zet_metric_tracer_exp_handle_t hMetricTracer,   ///< [in] handle of the metric tracer
+        size_t* pRawDataSize,                           ///< [in,out] pointer to the size in bytes of raw data requested to read.
+                                                        ///< The driver will only retrieve the number of reports that fit into the buffer.
+                                                        ///< pRawDataSize will be updated by the driver to reflect the actual
+                                                        ///< number of bytes written into the buffer.
+                                                        ///< If the size returns the full size requested, the application may need
+                                                        ///< to issue additional reads to
+                                                        ///< retrieve any remaining reports that did not fit into the buffer.
+        uint8_t* pRawData                               ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing tracer
+                                                        ///< data in raw format
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricTracerReadDataExp(";
+        oss << "hMetricTracer=";
+        oss << loader::to_string(hMetricTracer);
+        oss << ", pRawDataSize=";
+        if (pRawDataSize != nullptr) {
+            oss << loader::to_string(*pRawDataSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricDecoderCreateExp(
         ze_result_t result,
         zet_metric_tracer_exp_handle_t hMetricTracer,   ///< [in] handle of the metric tracer
         zet_metric_decoder_exp_handle_t* phMetricDecoder///< [out] handle of the metric decoder object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricDecoderCreateExp(";
-        
-        
         oss << "hMetricTracer=";
         oss << loader::to_string(hMetricTracer);
-        
         oss << ", ";
         oss << "phMetricDecoder=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phMetricDecoder != nullptr) {
             oss << loader::to_string(*phMetricDecoder);
         } else {
-            oss << loader::to_string(phMetricDecoder);
+            oss << loader::to_string(static_cast<const void*>(phMetricDecoder));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricDecoderCreateExp(
+        zet_metric_tracer_exp_handle_t hMetricTracer,   ///< [in] handle of the metric tracer
+        zet_metric_decoder_exp_handle_t* phMetricDecoder///< [out] handle of the metric decoder object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricDecoderCreateExp(";
+        oss << "hMetricTracer=";
+        oss << loader::to_string(hMetricTracer);
+        oss << ", phMetricDecoder=";
+        oss << loader::to_string(static_cast<const void*>(phMetricDecoder));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricDecoderDestroyExp(
         ze_result_t result,
         zet_metric_decoder_exp_handle_t phMetricDecoder ///< [in] handle of the metric decoder object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricDecoderDestroyExp(";
-        
-        
         oss << "phMetricDecoder=";
         oss << loader::to_string(phMetricDecoder);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricDecoderDestroyExp(
+        zet_metric_decoder_exp_handle_t phMetricDecoder ///< [in] handle of the metric decoder object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricDecoderDestroyExp(";
+        oss << "phMetricDecoder=";
+        oss << loader::to_string(phMetricDecoder);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricDecoderGetDecodableMetricsExp(
         ze_result_t result,
         zet_metric_decoder_exp_handle_t hMetricDecoder, ///< [in] handle of the metric decoder object
         uint32_t* pCount,                               ///< [in,out] pointer to number of decodable metric in the hMetricDecoder
-                                                        ///< handle. If count is zero, then the driver shall 
+                                                        ///< handle. If count is zero, then the driver shall
                                                         ///< update the value with the total number of decodable metrics available
-                                                        ///< in the decoder. if count is greater than zero 
+                                                        ///< in the decoder. if count is greater than zero
                                                         ///< but less than the total number of decodable metrics available in the
-                                                        ///< decoder, then only that number will be returned. 
+                                                        ///< decoder, then only that number will be returned.
                                                         ///< if count is greater than the number of decodable metrics available in
-                                                        ///< the decoder, then the driver shall update the 
-                                                        ///< value with the actual number of decodable metrics available. 
+                                                        ///< the decoder, then the driver shall update the
+                                                        ///< value with the actual number of decodable metrics available.
         zet_metric_handle_t* phMetrics                  ///< [in,out] [range(0, *pCount)] array of handles of decodable metrics in
                                                         ///< the hMetricDecoder handle provided.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetMetricDecoderGetDecodableMetricsExp(";
-        
-        
         oss << "hMetricDecoder=";
         oss << loader::to_string(hMetricDecoder);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phMetrics=";
-        oss << loader::to_string(phMetrics);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phMetrics != nullptr && pCount != nullptr) {
+            oss << arrayToString(phMetrics, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phMetrics));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricDecoderGetDecodableMetricsExp(
+        zet_metric_decoder_exp_handle_t hMetricDecoder, ///< [in] handle of the metric decoder object
+        uint32_t* pCount,                               ///< [in,out] pointer to number of decodable metric in the hMetricDecoder
+                                                        ///< handle. If count is zero, then the driver shall
+                                                        ///< update the value with the total number of decodable metrics available
+                                                        ///< in the decoder. if count is greater than zero
+                                                        ///< but less than the total number of decodable metrics available in the
+                                                        ///< decoder, then only that number will be returned.
+                                                        ///< if count is greater than the number of decodable metrics available in
+                                                        ///< the decoder, then the driver shall update the
+                                                        ///< value with the actual number of decodable metrics available.
+        zet_metric_handle_t* phMetrics                  ///< [in,out] [range(0, *pCount)] array of handles of decodable metrics in
+                                                        ///< the hMetricDecoder handle provided.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetMetricDecoderGetDecodableMetricsExp(";
+        oss << "hMetricDecoder=";
+        oss << loader::to_string(hMetricDecoder);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phMetrics=";
+        oss << loader::to_string(static_cast<const void*>(phMetrics));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetMetricTracerDecodeExp(
         ze_result_t result,
         zet_metric_decoder_exp_handle_t phMetricDecoder,///< [in] handle of the metric decoder object
         size_t* pRawDataSize,                           ///< [in,out] size in bytes of raw data buffer. If pMetricEntriesCount is
-                                                        ///< greater than zero but less than total number of 
+                                                        ///< greater than zero but less than total number of
                                                         ///< decodable metrics available in the raw data buffer, then driver shall
-                                                        ///< update this value with actual number of raw 
+                                                        ///< update this value with actual number of raw
                                                         ///< data bytes processed.
         uint8_t* pRawData,                              ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing tracer
                                                         ///< data in raw format
         uint32_t metricsCount,                          ///< [in] number of decodable metrics in the tracer for which the
-                                                        ///< hMetricDecoder handle was provided. See 
+                                                        ///< hMetricDecoder handle was provided. See
                                                         ///< ::zetMetricDecoderGetDecodableMetricsExp(). If metricCount is greater
-                                                        ///< than zero but less than the number decodable 
+                                                        ///< than zero but less than the number decodable
                                                         ///< metrics available in the raw data buffer, then driver shall only
                                                         ///< decode those.
         zet_metric_handle_t* phMetrics,                 ///< [in] [range(0, metricsCount)] array of handles of decodable metrics in
-                                                        ///< the decoder for which the hMetricDecoder handle was 
+                                                        ///< the decoder for which the hMetricDecoder handle was
                                                         ///< provided. Metrics handles are expected to be for decodable metrics,
-                                                        ///< see ::zetMetricDecoderGetDecodableMetricsExp() 
+                                                        ///< see ::zetMetricDecoderGetDecodableMetricsExp()
+        uint32_t* pSetCount,                            ///< [in,out] pointer to number of metric sets. If count is zero, then the
+                                                        ///< driver shall update the value with the total
+                                                        ///< number of metric sets to be decoded. If count is greater than the
+                                                        ///< number available in the raw data buffer, then the
+                                                        ///< driver shall update the value with the actual number of metric sets to
+                                                        ///< be decoded. There is a 1:1 relation between
+                                                        ///< the number of sets and sub-devices returned in the decoded entries.
+        uint32_t* pMetricEntriesCountPerSet,            ///< [in,out][optional][range(0, *pSetCount)] buffer of metric entries
+                                                        ///< counts per metric set, one value per set.
+        uint32_t* pMetricEntriesCount,                  ///< [in,out]  pointer to the total number of metric entries decoded, for
+                                                        ///< all metric sets. If count is zero, then the
+                                                        ///< driver shall update the value with the total number of metric entries
+                                                        ///< to be decoded. If count is greater than zero
+                                                        ///< but less than the total number of metric entries available in the raw
+                                                        ///< data, then user provided number will be decoded.
+                                                        ///< If count is greater than the number available in the raw data buffer,
+                                                        ///< then the driver shall update the value with
+                                                        ///< the actual number of decodable metric entries decoded. If set to null,
+                                                        ///< then driver will only update the value of
+                                                        ///< pSetCount.
+        zet_metric_entry_exp_t* pMetricEntries          ///< [in,out][optional][range(0, *pMetricEntriesCount)] buffer containing
+                                                        ///< decoded metric entries
+        , size_t pSetCountCapacity = SIZE_MAX   ///< pSetCount on input, saved before the driver call
+        , size_t pMetricEntriesCountCapacity = SIZE_MAX   ///< pMetricEntriesCount on input, saved before the driver call
+) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
+            return result;
+        }
+        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
+        std::ostringstream oss;
+        oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerDecodeExp(";
+        oss << "phMetricDecoder=";
+        oss << loader::to_string(phMetricDecoder);
+        oss << ", ";
+        oss << "pRawDataSize=";
+        if (result == ZE_RESULT_SUCCESS && pRawDataSize != nullptr) {
+            oss << loader::to_string(pRawDataSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawDataSize));
+        }
+        oss << ", ";
+        oss << "pRawData=";
+        if (result == ZE_RESULT_SUCCESS && pRawData != nullptr) {
+            oss << loader::to_string(pRawData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRawData));
+        }
+        oss << ", ";
+        oss << "metricsCount=";
+        oss << loader::to_string(metricsCount);
+        oss << ", ";
+        oss << "phMetrics=";
+        oss << loader::to_string(phMetrics);
+        oss << ", ";
+        oss << "pSetCount=";
+        if (result == ZE_RESULT_SUCCESS && pSetCount != nullptr) {
+            oss << loader::to_string(pSetCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSetCount));
+        }
+        oss << ", ";
+        oss << "pMetricEntriesCountPerSet=";
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricEntriesCountPerSet != nullptr && pSetCount != nullptr) {
+            oss << arrayToString(pMetricEntriesCountPerSet, (std::min)(static_cast<size_t>(*pSetCount), pSetCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricEntriesCountPerSet));
+        }
+        oss << ", ";
+        oss << "pMetricEntriesCount=";
+        if (result == ZE_RESULT_SUCCESS && pMetricEntriesCount != nullptr) {
+            oss << loader::to_string(pMetricEntriesCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricEntriesCount));
+        }
+        oss << ", ";
+        oss << "pMetricEntries=";
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMetricEntries != nullptr && pMetricEntriesCount != nullptr) {
+            oss << arrayToString(pMetricEntries, (std::min)(static_cast<size_t>(*pMetricEntriesCount), pMetricEntriesCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMetricEntries));
+        }
+        oss << ")";
+        context.logger->log_trace(oss.str());
+        return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetMetricTracerDecodeExp(
+        zet_metric_decoder_exp_handle_t phMetricDecoder,///< [in] handle of the metric decoder object
+        size_t* pRawDataSize,                           ///< [in,out] size in bytes of raw data buffer. If pMetricEntriesCount is
+                                                        ///< greater than zero but less than total number of
+                                                        ///< decodable metrics available in the raw data buffer, then driver shall
+                                                        ///< update this value with actual number of raw
+                                                        ///< data bytes processed.
+        uint8_t* pRawData,                              ///< [in,out][optional][range(0, *pRawDataSize)] buffer containing tracer
+                                                        ///< data in raw format
+        uint32_t metricsCount,                          ///< [in] number of decodable metrics in the tracer for which the
+                                                        ///< hMetricDecoder handle was provided. See
+                                                        ///< ::zetMetricDecoderGetDecodableMetricsExp(). If metricCount is greater
+                                                        ///< than zero but less than the number decodable
+                                                        ///< metrics available in the raw data buffer, then driver shall only
+                                                        ///< decode those.
+        zet_metric_handle_t* phMetrics,                 ///< [in] [range(0, metricsCount)] array of handles of decodable metrics in
+                                                        ///< the decoder for which the hMetricDecoder handle was
+                                                        ///< provided. Metrics handles are expected to be for decodable metrics,
+                                                        ///< see ::zetMetricDecoderGetDecodableMetricsExp()
         uint32_t* pSetCount,                            ///< [in,out] pointer to number of metric sets. If count is zero, then the
                                                         ///< driver shall update the value with the total
                                                         ///< number of metric sets to be decoded. If count is greater than the
@@ -2311,52 +4090,43 @@ namespace validation_layer
         zet_metric_entry_exp_t* pMetricEntries          ///< [in,out][optional][range(0, *pMetricEntriesCount)] buffer containing
                                                         ///< decoded metric entries
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
-            return result;
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
         }
-        std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
-        oss << status << " (" << loader::to_string(result) << ") in zetMetricTracerDecodeExp(";
-        
-        
+        oss << "zetMetricTracerDecodeExp(";
         oss << "phMetricDecoder=";
         oss << loader::to_string(phMetricDecoder);
-        
-        oss << ", ";
-        oss << "pRawDataSize=";
-        oss << loader::to_string(pRawDataSize);
-        
-        oss << ", ";
-        oss << "pRawData=";
-        oss << loader::to_string(pRawData);
-        
-        oss << ", ";
-        oss << "metricsCount=";
+        oss << ", pRawDataSize=";
+        if (pRawDataSize != nullptr) {
+            oss << loader::to_string(*pRawDataSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRawData=";
+        oss << loader::to_string(static_cast<const void*>(pRawData));
+        oss << ", metricsCount=";
         oss << loader::to_string(metricsCount);
-        
-        oss << ", ";
-        oss << "phMetrics=";
-        oss << loader::to_string(phMetrics);
-        
-        oss << ", ";
-        oss << "pSetCount=";
-        oss << loader::to_string(pSetCount);
-        
-        oss << ", ";
-        oss << "pMetricEntriesCountPerSet=";
-        oss << loader::to_string(pMetricEntriesCountPerSet);
-        
-        oss << ", ";
-        oss << "pMetricEntriesCount=";
-        oss << loader::to_string(pMetricEntriesCount);
-        
-        oss << ", ";
-        oss << "pMetricEntries=";
-        oss << loader::to_string(pMetricEntries);
+        oss << ", phMetrics=";
+        oss << arrayToString(phMetrics, static_cast<size_t>(metricsCount));
+        oss << ", pSetCount=";
+        if (pSetCount != nullptr) {
+            oss << loader::to_string(*pSetCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMetricEntriesCountPerSet=";
+        oss << loader::to_string(static_cast<const void*>(pMetricEntriesCountPerSet));
+        oss << ", pMetricEntriesCount=";
+        if (pMetricEntriesCount != nullptr) {
+            oss << loader::to_string(*pMetricEntriesCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMetricEntries=";
+        oss << loader::to_string(static_cast<const void*>(pMetricEntries));
         oss << ")";
         context.logger->log_trace(oss.str());
-        return result;
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetCommandListAppendMarkerExp(
         ze_result_t result,
@@ -2366,22 +4136,19 @@ namespace validation_layer
                                                         ///< marker is supoported by the metric group.
         uint32_t value                                  ///< [in] marker value
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetCommandListAppendMarkerExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hMetricGroup=";
         oss << loader::to_string(hMetricGroup);
-        
         oss << ", ";
         oss << "value=";
         oss << loader::to_string(value);
@@ -2389,43 +4156,88 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetCommandListAppendMarkerExp(
+        zet_command_list_handle_t hCommandList,         ///< [in] handle to the command list
+        zet_metric_group_handle_t hMetricGroup,         ///< [in] handle to the marker metric group.
+                                                        ///< ::zet_metric_group_type_exp_flags_t could be used to check whether
+                                                        ///< marker is supoported by the metric group.
+        uint32_t value                                  ///< [in] marker value
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetCommandListAppendMarkerExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hMetricGroup=";
+        oss << loader::to_string(hMetricGroup);
+        oss << ", value=";
+        oss << loader::to_string(value);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDeviceEnableMetricsExp(
         ze_result_t result,
         zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be enabled.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDeviceEnableMetricsExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDeviceEnableMetricsExp(
+        zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be enabled.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDeviceEnableMetricsExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zetDeviceDisableMetricsExp(
         ze_result_t result,
         zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be disabled
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zetDeviceDisableMetricsExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zetDeviceDisableMetricsExp(
+        zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be disabled
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zetDeviceDisableMetricsExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -2438,7 +4250,11 @@ namespace validation_layer
         uint8_t* pDebugInfo                             ///< [in,out][optional] byte pointer to debug info
         )
     {
-        context.logger->log_trace("zetModuleGetDebugInfo(hModule, format, pSize, pDebugInfo)");
+        if (context.logInputArgs) {
+            logInputArgs_zetModuleGetDebugInfo(hModule, format, pSize, pDebugInfo);
+        } else {
+            context.logger->log_trace("zetModuleGetDebugInfo(hModule, format, pSize, pDebugInfo)");
+        }
 
         auto pfnGetDebugInfo = context.zetDdiTable.Module.pfnGetDebugInfo;
 
@@ -2480,7 +4296,11 @@ namespace validation_layer
         zet_device_debug_properties_t* pDebugProperties ///< [in,out] query result for debug properties
         )
     {
-        context.logger->log_trace("zetDeviceGetDebugProperties(hDevice, pDebugProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDeviceGetDebugProperties(hDevice, pDebugProperties);
+        } else {
+            context.logger->log_trace("zetDeviceGetDebugProperties(hDevice, pDebugProperties)");
+        }
 
         auto pfnGetDebugProperties = context.zetDdiTable.Device.pfnGetDebugProperties;
 
@@ -2523,7 +4343,11 @@ namespace validation_layer
         zet_debug_session_handle_t* phDebug             ///< [out] debug session handle
         )
     {
-        context.logger->log_trace("zetDebugAttach(hDevice, config, phDebug)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugAttach(hDevice, config, phDebug);
+        } else {
+            context.logger->log_trace("zetDebugAttach(hDevice, config, phDebug)");
+        }
 
         auto pfnAttach = context.zetDdiTable.Debug.pfnAttach;
 
@@ -2564,7 +4388,11 @@ namespace validation_layer
         zet_debug_session_handle_t hDebug               ///< [in][release] debug session handle
         )
     {
-        context.logger->log_trace("zetDebugDetach(hDebug)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugDetach(hDebug);
+        } else {
+            context.logger->log_trace("zetDebugDetach(hDebug)");
+        }
 
         auto pfnDetach = context.zetDdiTable.Debug.pfnDetach;
 
@@ -2613,7 +4441,11 @@ namespace validation_layer
         zet_debug_event_t* event                        ///< [in,out] a pointer to a ::zet_debug_event_t.
         )
     {
-        context.logger->log_trace("zetDebugReadEvent(hDebug, timeout, event)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugReadEvent(hDebug, timeout, event);
+        } else {
+            context.logger->log_trace("zetDebugReadEvent(hDebug, timeout, event)");
+        }
 
         auto pfnReadEvent = context.zetDdiTable.Debug.pfnReadEvent;
 
@@ -2655,7 +4487,11 @@ namespace validation_layer
         const zet_debug_event_t* event                  ///< [in] a pointer to a ::zet_debug_event_t.
         )
     {
-        context.logger->log_trace("zetDebugAcknowledgeEvent(hDebug, event)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugAcknowledgeEvent(hDebug, event);
+        } else {
+            context.logger->log_trace("zetDebugAcknowledgeEvent(hDebug, event)");
+        }
 
         auto pfnAcknowledgeEvent = context.zetDdiTable.Debug.pfnAcknowledgeEvent;
 
@@ -2697,7 +4533,11 @@ namespace validation_layer
         ze_device_thread_t thread                       ///< [in] the thread to interrupt
         )
     {
-        context.logger->log_trace("zetDebugInterrupt(hDebug, thread)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugInterrupt(hDebug, thread);
+        } else {
+            context.logger->log_trace("zetDebugInterrupt(hDebug, thread)");
+        }
 
         auto pfnInterrupt = context.zetDdiTable.Debug.pfnInterrupt;
 
@@ -2739,7 +4579,11 @@ namespace validation_layer
         ze_device_thread_t thread                       ///< [in] the thread to resume
         )
     {
-        context.logger->log_trace("zetDebugResume(hDebug, thread)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugResume(hDebug, thread);
+        } else {
+            context.logger->log_trace("zetDebugResume(hDebug, thread)");
+        }
 
         auto pfnResume = context.zetDdiTable.Debug.pfnResume;
 
@@ -2784,7 +4628,11 @@ namespace validation_layer
         void* buffer                                    ///< [in,out] a buffer to hold a copy of the memory
         )
     {
-        context.logger->log_trace("zetDebugReadMemory(hDebug, thread, desc, size, buffer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugReadMemory(hDebug, thread, desc, size, buffer);
+        } else {
+            context.logger->log_trace("zetDebugReadMemory(hDebug, thread, desc, size, buffer)");
+        }
 
         auto pfnReadMemory = context.zetDdiTable.Debug.pfnReadMemory;
 
@@ -2829,7 +4677,11 @@ namespace validation_layer
         const void* buffer                              ///< [in] a buffer holding the pattern to write
         )
     {
-        context.logger->log_trace("zetDebugWriteMemory(hDebug, thread, desc, size, buffer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugWriteMemory(hDebug, thread, desc, size, buffer);
+        } else {
+            context.logger->log_trace("zetDebugWriteMemory(hDebug, thread, desc, size, buffer)");
+        }
 
         auto pfnWriteMemory = context.zetDdiTable.Debug.pfnWriteMemory;
 
@@ -2880,7 +4732,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of register set properties.
         )
     {
-        context.logger->log_trace("zetDebugGetRegisterSetProperties(hDevice, pCount, pRegisterSetProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugGetRegisterSetProperties(hDevice, pCount, pRegisterSetProperties);
+        } else {
+            context.logger->log_trace("zetDebugGetRegisterSetProperties(hDevice, pCount, pRegisterSetProperties)");
+        }
 
         auto pfnGetRegisterSetProperties = context.zetDdiTable.Debug.pfnGetRegisterSetProperties;
 
@@ -2904,6 +4760,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetDebugGetRegisterSetProperties(result, hDevice, pCount, pRegisterSetProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetRegisterSetProperties( hDevice, pCount, pRegisterSetProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -2911,7 +4769,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetDebugGetRegisterSetProperties(result, hDevice, pCount, pRegisterSetProperties);
         }
 
-        return logAndPropagateResult_zetDebugGetRegisterSetProperties(driver_result, hDevice, pCount, pRegisterSetProperties);
+        return logAndPropagateResult_zetDebugGetRegisterSetProperties(driver_result, hDevice, pCount, pRegisterSetProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -2932,7 +4790,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of register set properties.
         )
     {
-        context.logger->log_trace("zetDebugGetThreadRegisterSetProperties(hDebug, thread, pCount, pRegisterSetProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugGetThreadRegisterSetProperties(hDebug, thread, pCount, pRegisterSetProperties);
+        } else {
+            context.logger->log_trace("zetDebugGetThreadRegisterSetProperties(hDebug, thread, pCount, pRegisterSetProperties)");
+        }
 
         auto pfnGetThreadRegisterSetProperties = context.zetDdiTable.Debug.pfnGetThreadRegisterSetProperties;
 
@@ -2956,6 +4818,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetDebugGetThreadRegisterSetProperties(result, hDebug, thread, pCount, pRegisterSetProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetThreadRegisterSetProperties( hDebug, thread, pCount, pRegisterSetProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -2963,7 +4827,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetDebugGetThreadRegisterSetProperties(result, hDebug, thread, pCount, pRegisterSetProperties);
         }
 
-        return logAndPropagateResult_zetDebugGetThreadRegisterSetProperties(driver_result, hDebug, thread, pCount, pRegisterSetProperties);
+        return logAndPropagateResult_zetDebugGetThreadRegisterSetProperties(driver_result, hDebug, thread, pCount, pRegisterSetProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -2982,7 +4846,11 @@ namespace validation_layer
         void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
         )
     {
-        context.logger->log_trace("zetDebugReadRegisters(hDebug, thread, type, start, count, pRegisterValues)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugReadRegisters(hDebug, thread, type, start, count, pRegisterValues);
+        } else {
+            context.logger->log_trace("zetDebugReadRegisters(hDebug, thread, type, start, count, pRegisterValues)");
+        }
 
         auto pfnReadRegisters = context.zetDdiTable.Debug.pfnReadRegisters;
 
@@ -3032,7 +4900,11 @@ namespace validation_layer
         void* pRegisterValues                           ///< [in,out][optional][range(0, count)] buffer of register values
         )
     {
-        context.logger->log_trace("zetDebugWriteRegisters(hDebug, thread, type, start, count, pRegisterValues)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDebugWriteRegisters(hDebug, thread, type, start, count, pRegisterValues);
+        } else {
+            context.logger->log_trace("zetDebugWriteRegisters(hDebug, thread, type, start, count, pRegisterValues)");
+        }
 
         auto pfnWriteRegisters = context.zetDdiTable.Debug.pfnWriteRegisters;
 
@@ -3082,7 +4954,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of metric groups.
         )
     {
-        context.logger->log_trace("zetMetricGroupGet(hDevice, pCount, phMetricGroups)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupGet(hDevice, pCount, phMetricGroups);
+        } else {
+            context.logger->log_trace("zetMetricGroupGet(hDevice, pCount, phMetricGroups)");
+        }
 
         auto pfnGet = context.zetDdiTable.MetricGroup.pfnGet;
 
@@ -3106,6 +4982,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupGet(result, hDevice, pCount, phMetricGroups);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGet( hDevice, pCount, phMetricGroups );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -3123,7 +5001,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricGroupGet(driver_result, hDevice, pCount, phMetricGroups);
+        return logAndPropagateResult_zetMetricGroupGet(driver_result, hDevice, pCount, phMetricGroups, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -3134,7 +5012,11 @@ namespace validation_layer
         zet_metric_group_properties_t* pProperties      ///< [in,out] metric group properties
         )
     {
-        context.logger->log_trace("zetMetricGroupGetProperties(hMetricGroup, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupGetProperties(hMetricGroup, pProperties);
+        } else {
+            context.logger->log_trace("zetMetricGroupGetProperties(hMetricGroup, pProperties)");
+        }
 
         auto pfnGetProperties = context.zetDdiTable.MetricGroup.pfnGetProperties;
 
@@ -3187,7 +5069,11 @@ namespace validation_layer
                                                         ///< then driver shall only calculate that number of metric values.
         )
     {
-        context.logger->log_trace("zetMetricGroupCalculateMetricValues(hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupCalculateMetricValues(hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues);
+        } else {
+            context.logger->log_trace("zetMetricGroupCalculateMetricValues(hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues)");
+        }
 
         auto pfnCalculateMetricValues = context.zetDdiTable.MetricGroup.pfnCalculateMetricValues;
 
@@ -3211,6 +5097,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMetricValues(result, hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues);
         }
 
+        const size_t pMetricValueCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pMetricValueCount != nullptr) ? static_cast<size_t>(*pMetricValueCount) : 0;
         auto driver_result = pfnCalculateMetricValues( hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -3218,7 +5106,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMetricValues(result, hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues);
         }
 
-        return logAndPropagateResult_zetMetricGroupCalculateMetricValues(driver_result, hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues);
+        return logAndPropagateResult_zetMetricGroupCalculateMetricValues(driver_result, hMetricGroup, type, rawDataSize, pRawData, pMetricValueCount, pMetricValues, pMetricValueCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -3236,7 +5124,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of metrics.
         )
     {
-        context.logger->log_trace("zetMetricGet(hMetricGroup, pCount, phMetrics)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGet(hMetricGroup, pCount, phMetrics);
+        } else {
+            context.logger->log_trace("zetMetricGet(hMetricGroup, pCount, phMetrics)");
+        }
 
         auto pfnGet = context.zetDdiTable.Metric.pfnGet;
 
@@ -3260,6 +5152,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGet(result, hMetricGroup, pCount, phMetrics);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGet( hMetricGroup, pCount, phMetrics );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -3277,7 +5171,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricGet(driver_result, hMetricGroup, pCount, phMetrics);
+        return logAndPropagateResult_zetMetricGet(driver_result, hMetricGroup, pCount, phMetrics, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -3288,7 +5182,11 @@ namespace validation_layer
         zet_metric_properties_t* pProperties            ///< [in,out] metric properties
         )
     {
-        context.logger->log_trace("zetMetricGetProperties(hMetric, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGetProperties(hMetric, pProperties);
+        } else {
+            context.logger->log_trace("zetMetricGetProperties(hMetric, pProperties)");
+        }
 
         auto pfnGetProperties = context.zetDdiTable.Metric.pfnGetProperties;
 
@@ -3336,7 +5234,11 @@ namespace validation_layer
                                                         ///< metric query and metric stream must use activated metric groups.
         )
     {
-        context.logger->log_trace("zetContextActivateMetricGroups(hContext, hDevice, count, phMetricGroupsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zetContextActivateMetricGroups(hContext, hDevice, count, phMetricGroups);
+        } else {
+            context.logger->log_trace("zetContextActivateMetricGroups(hContext, hDevice, count, phMetricGroupsLocal)");
+        }
 
         auto pfnActivateMetricGroups = context.zetDdiTable.Context.pfnActivateMetricGroups;
 
@@ -3382,7 +5284,11 @@ namespace validation_layer
         zet_metric_streamer_handle_t* phMetricStreamer  ///< [out] handle of metric streamer
         )
     {
-        context.logger->log_trace("zetMetricStreamerOpen(hContext, hDevice, hMetricGroup, desc, hNotificationEvent, phMetricStreamer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricStreamerOpen(hContext, hDevice, hMetricGroup, desc, hNotificationEvent, phMetricStreamer);
+        } else {
+            context.logger->log_trace("zetMetricStreamerOpen(hContext, hDevice, hMetricGroup, desc, hNotificationEvent, phMetricStreamer)");
+        }
 
         auto pfnOpen = context.zetDdiTable.MetricStreamer.pfnOpen;
 
@@ -3425,7 +5331,11 @@ namespace validation_layer
         uint32_t value                                  ///< [in] streamer marker value
         )
     {
-        context.logger->log_trace("zetCommandListAppendMetricStreamerMarker(hCommandList, hMetricStreamer, value)");
+        if (context.logInputArgs) {
+            logInputArgs_zetCommandListAppendMetricStreamerMarker(hCommandList, hMetricStreamer, value);
+        } else {
+            context.logger->log_trace("zetCommandListAppendMetricStreamerMarker(hCommandList, hMetricStreamer, value)");
+        }
 
         auto pfnAppendMetricStreamerMarker = context.zetDdiTable.CommandList.pfnAppendMetricStreamerMarker;
 
@@ -3466,7 +5376,11 @@ namespace validation_layer
         zet_metric_streamer_handle_t hMetricStreamer    ///< [in][release] handle of the metric streamer
         )
     {
-        context.logger->log_trace("zetMetricStreamerClose(hMetricStreamer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricStreamerClose(hMetricStreamer);
+        } else {
+            context.logger->log_trace("zetMetricStreamerClose(hMetricStreamer)");
+        }
 
         auto pfnClose = context.zetDdiTable.MetricStreamer.pfnClose;
 
@@ -3522,7 +5436,11 @@ namespace validation_layer
                                                         ///< reports in raw format
         )
     {
-        context.logger->log_trace("zetMetricStreamerReadData(hMetricStreamer, maxReportCount, pRawDataSize, pRawData)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricStreamerReadData(hMetricStreamer, maxReportCount, pRawDataSize, pRawData);
+        } else {
+            context.logger->log_trace("zetMetricStreamerReadData(hMetricStreamer, maxReportCount, pRawDataSize, pRawData)");
+        }
 
         auto pfnReadData = context.zetDdiTable.MetricStreamer.pfnReadData;
 
@@ -3567,7 +5485,11 @@ namespace validation_layer
         zet_metric_query_pool_handle_t* phMetricQueryPool   ///< [out] handle of metric query pool
         )
     {
-        context.logger->log_trace("zetMetricQueryPoolCreate(hContext, hDevice, hMetricGroup, desc, phMetricQueryPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryPoolCreate(hContext, hDevice, hMetricGroup, desc, phMetricQueryPool);
+        } else {
+            context.logger->log_trace("zetMetricQueryPoolCreate(hContext, hDevice, hMetricGroup, desc, phMetricQueryPool)");
+        }
 
         auto pfnCreate = context.zetDdiTable.MetricQueryPool.pfnCreate;
 
@@ -3617,7 +5539,11 @@ namespace validation_layer
         zet_metric_query_pool_handle_t hMetricQueryPool ///< [in][release] handle of the metric query pool
         )
     {
-        context.logger->log_trace("zetMetricQueryPoolDestroy(hMetricQueryPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryPoolDestroy(hMetricQueryPool);
+        } else {
+            context.logger->log_trace("zetMetricQueryPoolDestroy(hMetricQueryPool)");
+        }
 
         auto pfnDestroy = context.zetDdiTable.MetricQueryPool.pfnDestroy;
 
@@ -3660,7 +5586,11 @@ namespace validation_layer
         zet_metric_query_handle_t* phMetricQuery        ///< [out] handle of metric query
         )
     {
-        context.logger->log_trace("zetMetricQueryCreate(hMetricQueryPool, index, phMetricQuery)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryCreate(hMetricQueryPool, index, phMetricQuery);
+        } else {
+            context.logger->log_trace("zetMetricQueryCreate(hMetricQueryPool, index, phMetricQuery)");
+        }
 
         auto pfnCreate = context.zetDdiTable.MetricQuery.pfnCreate;
 
@@ -3710,7 +5640,11 @@ namespace validation_layer
         zet_metric_query_handle_t hMetricQuery          ///< [in][release] handle of metric query
         )
     {
-        context.logger->log_trace("zetMetricQueryDestroy(hMetricQuery)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryDestroy(hMetricQuery);
+        } else {
+            context.logger->log_trace("zetMetricQueryDestroy(hMetricQuery)");
+        }
 
         auto pfnDestroy = context.zetDdiTable.MetricQuery.pfnDestroy;
 
@@ -3751,7 +5685,11 @@ namespace validation_layer
         zet_metric_query_handle_t hMetricQuery          ///< [in] handle of metric query
         )
     {
-        context.logger->log_trace("zetMetricQueryReset(hMetricQuery)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryReset(hMetricQuery);
+        } else {
+            context.logger->log_trace("zetMetricQueryReset(hMetricQuery)");
+        }
 
         auto pfnReset = context.zetDdiTable.MetricQuery.pfnReset;
 
@@ -3793,7 +5731,11 @@ namespace validation_layer
         zet_metric_query_handle_t hMetricQuery          ///< [in] handle of the metric query
         )
     {
-        context.logger->log_trace("zetCommandListAppendMetricQueryBegin(hCommandList, hMetricQuery)");
+        if (context.logInputArgs) {
+            logInputArgs_zetCommandListAppendMetricQueryBegin(hCommandList, hMetricQuery);
+        } else {
+            context.logger->log_trace("zetCommandListAppendMetricQueryBegin(hCommandList, hMetricQuery)");
+        }
 
         auto pfnAppendMetricQueryBegin = context.zetDdiTable.CommandList.pfnAppendMetricQueryBegin;
 
@@ -3838,7 +5780,11 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][mbz] must be nullptr
         )
     {
-        context.logger->log_trace("zetCommandListAppendMetricQueryEnd(hCommandList, hMetricQuery, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zetCommandListAppendMetricQueryEnd(hCommandList, hMetricQuery, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zetCommandListAppendMetricQueryEnd(hCommandList, hMetricQuery, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMetricQueryEnd = context.zetDdiTable.CommandList.pfnAppendMetricQueryEnd;
 
@@ -3879,7 +5825,11 @@ namespace validation_layer
         zet_command_list_handle_t hCommandList          ///< [in] handle of the command list
         )
     {
-        context.logger->log_trace("zetCommandListAppendMetricMemoryBarrier(hCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zetCommandListAppendMetricMemoryBarrier(hCommandList);
+        } else {
+            context.logger->log_trace("zetCommandListAppendMetricMemoryBarrier(hCommandList)");
+        }
 
         auto pfnAppendMetricMemoryBarrier = context.zetDdiTable.CommandList.pfnAppendMetricMemoryBarrier;
 
@@ -3929,7 +5879,11 @@ namespace validation_layer
                                                         ///< reports in raw format
         )
     {
-        context.logger->log_trace("zetMetricQueryGetData(hMetricQuery, pRawDataSize, pRawData)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricQueryGetData(hMetricQuery, pRawDataSize, pRawData);
+        } else {
+            context.logger->log_trace("zetMetricQueryGetData(hMetricQuery, pRawDataSize, pRawData)");
+        }
 
         auto pfnGetData = context.zetDdiTable.MetricQuery.pfnGetData;
 
@@ -3971,7 +5925,11 @@ namespace validation_layer
         zet_profile_properties_t* pProfileProperties    ///< [out] pointer to profile properties
         )
     {
-        context.logger->log_trace("zetKernelGetProfileInfo(hKernel, pProfileProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetKernelGetProfileInfo(hKernel, pProfileProperties);
+        } else {
+            context.logger->log_trace("zetKernelGetProfileInfo(hKernel, pProfileProperties)");
+        }
 
         auto pfnGetProfileInfo = context.zetDdiTable.Kernel.pfnGetProfileInfo;
 
@@ -4014,7 +5972,11 @@ namespace validation_layer
         zet_tracer_exp_handle_t* phTracer               ///< [out] pointer to handle of tracer object created
         )
     {
-        context.logger->log_trace("zetTracerExpCreate(hContext, desc, phTracer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetTracerExpCreate(hContext, desc, phTracer);
+        } else {
+            context.logger->log_trace("zetTracerExpCreate(hContext, desc, phTracer)");
+        }
 
         auto pfnCreate = context.zetDdiTable.TracerExp.pfnCreate;
 
@@ -4064,7 +6026,11 @@ namespace validation_layer
         zet_tracer_exp_handle_t hTracer                 ///< [in][release] handle of tracer object to destroy
         )
     {
-        context.logger->log_trace("zetTracerExpDestroy(hTracer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetTracerExpDestroy(hTracer);
+        } else {
+            context.logger->log_trace("zetTracerExpDestroy(hTracer)");
+        }
 
         auto pfnDestroy = context.zetDdiTable.TracerExp.pfnDestroy;
 
@@ -4106,7 +6072,11 @@ namespace validation_layer
         zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
         )
     {
-        context.logger->log_trace("zetTracerExpSetPrologues(hTracer, pCoreCbs)");
+        if (context.logInputArgs) {
+            logInputArgs_zetTracerExpSetPrologues(hTracer, pCoreCbs);
+        } else {
+            context.logger->log_trace("zetTracerExpSetPrologues(hTracer, pCoreCbs)");
+        }
 
         auto pfnSetPrologues = context.zetDdiTable.TracerExp.pfnSetPrologues;
 
@@ -4148,7 +6118,11 @@ namespace validation_layer
         zet_core_callbacks_t* pCoreCbs                  ///< [in] pointer to table of 'core' callback function pointers
         )
     {
-        context.logger->log_trace("zetTracerExpSetEpilogues(hTracer, pCoreCbs)");
+        if (context.logInputArgs) {
+            logInputArgs_zetTracerExpSetEpilogues(hTracer, pCoreCbs);
+        } else {
+            context.logger->log_trace("zetTracerExpSetEpilogues(hTracer, pCoreCbs)");
+        }
 
         auto pfnSetEpilogues = context.zetDdiTable.TracerExp.pfnSetEpilogues;
 
@@ -4190,7 +6164,11 @@ namespace validation_layer
         ze_bool_t enable                                ///< [in] enable the tracer if true; disable if false
         )
     {
-        context.logger->log_trace("zetTracerExpSetEnabled(hTracer, enable)");
+        if (context.logInputArgs) {
+            logInputArgs_zetTracerExpSetEnabled(hTracer, enable);
+        } else {
+            context.logger->log_trace("zetTracerExpSetEnabled(hTracer, enable)");
+        }
 
         auto pfnSetEnabled = context.zetDdiTable.TracerExp.pfnSetEnabled;
 
@@ -4253,7 +6231,11 @@ namespace validation_layer
                                                         ///< then driver shall only calculate that number of metric values.
         )
     {
-        context.logger->log_trace("zetMetricGroupCalculateMultipleMetricValuesExp(hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupCalculateMultipleMetricValuesExp(hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
+        } else {
+            context.logger->log_trace("zetMetricGroupCalculateMultipleMetricValuesExp(hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues)");
+        }
 
         auto pfnCalculateMultipleMetricValuesExp = context.zetDdiTable.MetricGroupExp.pfnCalculateMultipleMetricValuesExp;
 
@@ -4277,6 +6259,10 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMultipleMetricValuesExp(result, hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
         }
 
+        const size_t pSetCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pSetCount != nullptr) ? static_cast<size_t>(*pSetCount) : 0;
+        const size_t pTotalMetricValueCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pTotalMetricValueCount != nullptr) ? static_cast<size_t>(*pTotalMetricValueCount) : 0;
         auto driver_result = pfnCalculateMultipleMetricValuesExp( hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4284,7 +6270,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMultipleMetricValuesExp(result, hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
         }
 
-        return logAndPropagateResult_zetMetricGroupCalculateMultipleMetricValuesExp(driver_result, hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
+        return logAndPropagateResult_zetMetricGroupCalculateMultipleMetricValuesExp(driver_result, hMetricGroup, type, rawDataSize, pRawData, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues, pSetCountCapacity, pTotalMetricValueCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4299,7 +6285,11 @@ namespace validation_layer
         uint64_t* metricTimestamp                       ///< [out] Metric timestamp in tick counts.
         )
     {
-        context.logger->log_trace("zetMetricGroupGetGlobalTimestampsExp(hMetricGroup, synchronizedWithHost, globalTimestamp, metricTimestamp)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupGetGlobalTimestampsExp(hMetricGroup, synchronizedWithHost, globalTimestamp, metricTimestamp);
+        } else {
+            context.logger->log_trace("zetMetricGroupGetGlobalTimestampsExp(hMetricGroup, synchronizedWithHost, globalTimestamp, metricTimestamp)");
+        }
 
         auto pfnGetGlobalTimestampsExp = context.zetDdiTable.MetricGroupExp.pfnGetGlobalTimestampsExp;
 
@@ -4352,7 +6342,11 @@ namespace validation_layer
         uint8_t * pExportData                           ///< [in,out][optional][range(0, *pExportDataSize)] buffer of exported data.
         )
     {
-        context.logger->log_trace("zetMetricGroupGetExportDataExp(hMetricGroup, pRawData, rawDataSize, pExportDataSize, pExportData)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupGetExportDataExp(hMetricGroup, pRawData, rawDataSize, pExportDataSize, pExportData);
+        } else {
+            context.logger->log_trace("zetMetricGroupGetExportDataExp(hMetricGroup, pRawData, rawDataSize, pExportDataSize, pExportData)");
+        }
 
         auto pfnGetExportDataExp = context.zetDdiTable.MetricGroupExp.pfnGetExportDataExp;
 
@@ -4420,7 +6414,11 @@ namespace validation_layer
                                                         ///< then driver shall only calculate that number of metric values.
         )
     {
-        context.logger->log_trace("zetMetricGroupCalculateMetricExportDataExp(hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupCalculateMetricExportDataExp(hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
+        } else {
+            context.logger->log_trace("zetMetricGroupCalculateMetricExportDataExp(hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues)");
+        }
 
         auto pfnCalculateMetricExportDataExp = context.zetDdiTable.MetricGroupExp.pfnCalculateMetricExportDataExp;
 
@@ -4444,6 +6442,10 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMetricExportDataExp(result, hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
         }
 
+        const size_t pSetCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pSetCount != nullptr) ? static_cast<size_t>(*pSetCount) : 0;
+        const size_t pTotalMetricValueCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pTotalMetricValueCount != nullptr) ? static_cast<size_t>(*pTotalMetricValueCount) : 0;
         auto driver_result = pfnCalculateMetricExportDataExp( hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4451,7 +6453,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupCalculateMetricExportDataExp(result, hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
         }
 
-        return logAndPropagateResult_zetMetricGroupCalculateMetricExportDataExp(driver_result, hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues);
+        return logAndPropagateResult_zetMetricGroupCalculateMetricExportDataExp(driver_result, hDriver, type, exportDataSize, pExportData, pCalculateDescriptor, pSetCount, pTotalMetricValueCount, pMetricCounts, pMetricValues, pSetCountCapacity, pTotalMetricValueCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4470,7 +6472,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of metric programmables.
         )
     {
-        context.logger->log_trace("zetMetricProgrammableGetExp(hDevice, pCount, phMetricProgrammables)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricProgrammableGetExp(hDevice, pCount, phMetricProgrammables);
+        } else {
+            context.logger->log_trace("zetMetricProgrammableGetExp(hDevice, pCount, phMetricProgrammables)");
+        }
 
         auto pfnGetExp = context.zetDdiTable.MetricProgrammableExp.pfnGetExp;
 
@@ -4494,6 +6500,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricProgrammableGetExp(result, hDevice, pCount, phMetricProgrammables);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetExp( hDevice, pCount, phMetricProgrammables );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4511,7 +6519,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricProgrammableGetExp(driver_result, hDevice, pCount, phMetricProgrammables);
+        return logAndPropagateResult_zetMetricProgrammableGetExp(driver_result, hDevice, pCount, phMetricProgrammables, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4522,7 +6530,11 @@ namespace validation_layer
         zet_metric_programmable_exp_properties_t* pProperties   ///< [in,out] properties of the metric programmable
         )
     {
-        context.logger->log_trace("zetMetricProgrammableGetPropertiesExp(hMetricProgrammable, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricProgrammableGetPropertiesExp(hMetricProgrammable, pProperties);
+        } else {
+            context.logger->log_trace("zetMetricProgrammableGetPropertiesExp(hMetricProgrammable, pProperties)");
+        }
 
         auto pfnGetPropertiesExp = context.zetDdiTable.MetricProgrammableExp.pfnGetPropertiesExp;
 
@@ -4575,7 +6587,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of parameter info.
         )
     {
-        context.logger->log_trace("zetMetricProgrammableGetParamInfoExp(hMetricProgrammable, pParameterCount, pParameterInfo)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricProgrammableGetParamInfoExp(hMetricProgrammable, pParameterCount, pParameterInfo);
+        } else {
+            context.logger->log_trace("zetMetricProgrammableGetParamInfoExp(hMetricProgrammable, pParameterCount, pParameterInfo)");
+        }
 
         auto pfnGetParamInfoExp = context.zetDdiTable.MetricProgrammableExp.pfnGetParamInfoExp;
 
@@ -4629,7 +6645,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of value info.
         )
     {
-        context.logger->log_trace("zetMetricProgrammableGetParamValueInfoExp(hMetricProgrammable, parameterOrdinal, pValueInfoCount, pValueInfo)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricProgrammableGetParamValueInfoExp(hMetricProgrammable, parameterOrdinal, pValueInfoCount, pValueInfo);
+        } else {
+            context.logger->log_trace("zetMetricProgrammableGetParamValueInfoExp(hMetricProgrammable, parameterOrdinal, pValueInfoCount, pValueInfo)");
+        }
 
         auto pfnGetParamValueInfoExp = context.zetDdiTable.MetricProgrammableExp.pfnGetParamValueInfoExp;
 
@@ -4690,7 +6710,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of metric handles.
         )
     {
-        context.logger->log_trace("zetMetricCreateFromProgrammableExp2(hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricCreateFromProgrammableExp2(hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles);
+        } else {
+            context.logger->log_trace("zetMetricCreateFromProgrammableExp2(hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles)");
+        }
 
         auto pfnCreateFromProgrammableExp2 = context.zetDdiTable.MetricExp.pfnCreateFromProgrammableExp2;
 
@@ -4714,6 +6738,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricCreateFromProgrammableExp2(result, hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles);
         }
 
+        const size_t pMetricHandleCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pMetricHandleCount != nullptr) ? static_cast<size_t>(*pMetricHandleCount) : 0;
         auto driver_result = pfnCreateFromProgrammableExp2( hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4731,7 +6757,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricCreateFromProgrammableExp2(driver_result, hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles);
+        return logAndPropagateResult_zetMetricCreateFromProgrammableExp2(driver_result, hMetricProgrammable, parameterCount, pParameterValues, pName, pDescription, pMetricHandleCount, phMetricHandles, pMetricHandleCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4757,7 +6783,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of metric handles.
         )
     {
-        context.logger->log_trace("zetMetricCreateFromProgrammableExp(hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricCreateFromProgrammableExp(hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles);
+        } else {
+            context.logger->log_trace("zetMetricCreateFromProgrammableExp(hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles)");
+        }
 
         auto pfnCreateFromProgrammableExp = context.zetDdiTable.MetricExp.pfnCreateFromProgrammableExp;
 
@@ -4781,6 +6811,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricCreateFromProgrammableExp(result, hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles);
         }
 
+        const size_t pMetricHandleCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pMetricHandleCount != nullptr) ? static_cast<size_t>(*pMetricHandleCount) : 0;
         auto driver_result = pfnCreateFromProgrammableExp( hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4798,7 +6830,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricCreateFromProgrammableExp(driver_result, hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles);
+        return logAndPropagateResult_zetMetricCreateFromProgrammableExp(driver_result, hMetricProgrammable, pParameterValues, parameterCount, pName, pDescription, pMetricHandleCount, phMetricHandles, pMetricHandleCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4828,7 +6860,11 @@ namespace validation_layer
                                                         ///< Created Metric group handles.
         )
     {
-        context.logger->log_trace("zetDeviceCreateMetricGroupsFromMetricsExp(hDevice, metricCount, phMetricsLocal, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDeviceCreateMetricGroupsFromMetricsExp(hDevice, metricCount, phMetrics, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup);
+        } else {
+            context.logger->log_trace("zetDeviceCreateMetricGroupsFromMetricsExp(hDevice, metricCount, phMetricsLocal, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup)");
+        }
 
         auto pfnCreateMetricGroupsFromMetricsExp = context.zetDdiTable.DeviceExp.pfnCreateMetricGroupsFromMetricsExp;
 
@@ -4852,6 +6888,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetDeviceCreateMetricGroupsFromMetricsExp(result, hDevice, metricCount, phMetrics, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup);
         }
 
+        const size_t pMetricGroupCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pMetricGroupCount != nullptr) ? static_cast<size_t>(*pMetricGroupCount) : 0;
         auto driver_result = pfnCreateMetricGroupsFromMetricsExp( hDevice, metricCount, phMetrics, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4869,7 +6907,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetDeviceCreateMetricGroupsFromMetricsExp(driver_result, hDevice, metricCount, phMetrics, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup);
+        return logAndPropagateResult_zetDeviceCreateMetricGroupsFromMetricsExp(driver_result, hDevice, metricCount, phMetrics, pMetricGroupNamePrefix, pDescription, pMetricGroupCount, phMetricGroup, pMetricGroupCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4886,7 +6924,11 @@ namespace validation_layer
         zet_metric_group_handle_t* phMetricGroup        ///< [in,out] Created Metric group handle
         )
     {
-        context.logger->log_trace("zetMetricGroupCreateExp(hDevice, pName, pDescription, samplingType, phMetricGroup)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupCreateExp(hDevice, pName, pDescription, samplingType, phMetricGroup);
+        } else {
+            context.logger->log_trace("zetMetricGroupCreateExp(hDevice, pName, pDescription, samplingType, phMetricGroup)");
+        }
 
         auto pfnCreateExp = context.zetDdiTable.MetricGroupExp.pfnCreateExp;
 
@@ -4944,7 +6986,11 @@ namespace validation_layer
                                                         ///< available, then driver shall only retrieve that length of error string.
         )
     {
-        context.logger->log_trace("zetMetricGroupAddMetricExp(hMetricGroup, hMetric, pErrorStringSize, pErrorString)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupAddMetricExp(hMetricGroup, hMetric, pErrorStringSize, pErrorString);
+        } else {
+            context.logger->log_trace("zetMetricGroupAddMetricExp(hMetricGroup, hMetric, pErrorStringSize, pErrorString)");
+        }
 
         auto pfnAddMetricExp = context.zetDdiTable.MetricGroupExp.pfnAddMetricExp;
 
@@ -4968,6 +7014,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupAddMetricExp(result, hMetricGroup, hMetric, pErrorStringSize, pErrorString);
         }
 
+        const size_t pErrorStringSizeCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pErrorStringSize != nullptr) ? static_cast<size_t>(*pErrorStringSize) : 0;
         auto driver_result = pfnAddMetricExp( hMetricGroup, hMetric, pErrorStringSize, pErrorString );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -4975,7 +7023,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricGroupAddMetricExp(result, hMetricGroup, hMetric, pErrorStringSize, pErrorString);
         }
 
-        return logAndPropagateResult_zetMetricGroupAddMetricExp(driver_result, hMetricGroup, hMetric, pErrorStringSize, pErrorString);
+        return logAndPropagateResult_zetMetricGroupAddMetricExp(driver_result, hMetricGroup, hMetric, pErrorStringSize, pErrorString, pErrorStringSizeCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -4986,7 +7034,11 @@ namespace validation_layer
         zet_metric_handle_t hMetric                     ///< [in] Metric handle to be removed from the metric group.
         )
     {
-        context.logger->log_trace("zetMetricGroupRemoveMetricExp(hMetricGroup, hMetric)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupRemoveMetricExp(hMetricGroup, hMetric);
+        } else {
+            context.logger->log_trace("zetMetricGroupRemoveMetricExp(hMetricGroup, hMetric)");
+        }
 
         auto pfnRemoveMetricExp = context.zetDdiTable.MetricGroupExp.pfnRemoveMetricExp;
 
@@ -5027,7 +7079,11 @@ namespace validation_layer
         zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group
         )
     {
-        context.logger->log_trace("zetMetricGroupCloseExp(hMetricGroup)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupCloseExp(hMetricGroup);
+        } else {
+            context.logger->log_trace("zetMetricGroupCloseExp(hMetricGroup)");
+        }
 
         auto pfnCloseExp = context.zetDdiTable.MetricGroupExp.pfnCloseExp;
 
@@ -5068,7 +7124,11 @@ namespace validation_layer
         zet_metric_group_handle_t hMetricGroup          ///< [in] Handle of the metric group to destroy
         )
     {
-        context.logger->log_trace("zetMetricGroupDestroyExp(hMetricGroup)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricGroupDestroyExp(hMetricGroup);
+        } else {
+            context.logger->log_trace("zetMetricGroupDestroyExp(hMetricGroup)");
+        }
 
         auto pfnDestroyExp = context.zetDdiTable.MetricGroupExp.pfnDestroyExp;
 
@@ -5109,7 +7169,11 @@ namespace validation_layer
         zet_metric_handle_t hMetric                     ///< [in] Handle of the metric to destroy
         )
     {
-        context.logger->log_trace("zetMetricDestroyExp(hMetric)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricDestroyExp(hMetric);
+        } else {
+            context.logger->log_trace("zetMetricDestroyExp(hMetric)");
+        }
 
         auto pfnDestroyExp = context.zetDdiTable.MetricExp.pfnDestroyExp;
 
@@ -5158,7 +7222,11 @@ namespace validation_layer
                                                         ///< replays necessary.
         )
     {
-        context.logger->log_trace("zetDeviceGetConcurrentMetricGroupsExp(hDevice, metricGroupCount, phMetricGroups, pMetricGroupsCountPerConcurrentGroup, pConcurrentGroupCount)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDeviceGetConcurrentMetricGroupsExp(hDevice, metricGroupCount, phMetricGroups, pMetricGroupsCountPerConcurrentGroup, pConcurrentGroupCount);
+        } else {
+            context.logger->log_trace("zetDeviceGetConcurrentMetricGroupsExp(hDevice, metricGroupCount, phMetricGroups, pMetricGroupsCountPerConcurrentGroup, pConcurrentGroupCount)");
+        }
 
         auto pfnGetConcurrentMetricGroupsExp = context.zetDdiTable.DeviceExp.pfnGetConcurrentMetricGroupsExp;
 
@@ -5212,7 +7280,11 @@ namespace validation_layer
         zet_metric_tracer_exp_handle_t* phMetricTracer  ///< [out] handle of the metric tracer
         )
     {
-        context.logger->log_trace("zetMetricTracerCreateExp(hContext, hDevice, metricGroupCount, phMetricGroupsLocal, desc, hNotificationEvent, phMetricTracer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerCreateExp(hContext, hDevice, metricGroupCount, phMetricGroups, desc, hNotificationEvent, phMetricTracer);
+        } else {
+            context.logger->log_trace("zetMetricTracerCreateExp(hContext, hDevice, metricGroupCount, phMetricGroupsLocal, desc, hNotificationEvent, phMetricTracer)");
+        }
 
         auto pfnCreateExp = context.zetDdiTable.MetricTracerExp.pfnCreateExp;
 
@@ -5262,7 +7334,11 @@ namespace validation_layer
         zet_metric_tracer_exp_handle_t hMetricTracer    ///< [in] handle of the metric tracer
         )
     {
-        context.logger->log_trace("zetMetricTracerDestroyExp(hMetricTracer)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerDestroyExp(hMetricTracer);
+        } else {
+            context.logger->log_trace("zetMetricTracerDestroyExp(hMetricTracer)");
+        }
 
         auto pfnDestroyExp = context.zetDdiTable.MetricTracerExp.pfnDestroyExp;
 
@@ -5308,7 +7384,11 @@ namespace validation_layer
                                                         ///< when the tracer is active.
         )
     {
-        context.logger->log_trace("zetMetricTracerEnableExp(hMetricTracer, synchronous)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerEnableExp(hMetricTracer, synchronous);
+        } else {
+            context.logger->log_trace("zetMetricTracerEnableExp(hMetricTracer, synchronous)");
+        }
 
         auto pfnEnableExp = context.zetDdiTable.MetricTracerExp.pfnEnableExp;
 
@@ -5355,7 +7435,11 @@ namespace validation_layer
                                                         ///< has no more data to be retrieved.
         )
     {
-        context.logger->log_trace("zetMetricTracerDisableExp(hMetricTracer, synchronous)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerDisableExp(hMetricTracer, synchronous);
+        } else {
+            context.logger->log_trace("zetMetricTracerDisableExp(hMetricTracer, synchronous)");
+        }
 
         auto pfnDisableExp = context.zetDdiTable.MetricTracerExp.pfnDisableExp;
 
@@ -5405,7 +7489,11 @@ namespace validation_layer
                                                         ///< data in raw format
         )
     {
-        context.logger->log_trace("zetMetricTracerReadDataExp(hMetricTracer, pRawDataSize, pRawData)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerReadDataExp(hMetricTracer, pRawDataSize, pRawData);
+        } else {
+            context.logger->log_trace("zetMetricTracerReadDataExp(hMetricTracer, pRawDataSize, pRawData)");
+        }
 
         auto pfnReadDataExp = context.zetDdiTable.MetricTracerExp.pfnReadDataExp;
 
@@ -5447,7 +7535,11 @@ namespace validation_layer
         zet_metric_decoder_exp_handle_t* phMetricDecoder///< [out] handle of the metric decoder object
         )
     {
-        context.logger->log_trace("zetMetricDecoderCreateExp(hMetricTracer, phMetricDecoder)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricDecoderCreateExp(hMetricTracer, phMetricDecoder);
+        } else {
+            context.logger->log_trace("zetMetricDecoderCreateExp(hMetricTracer, phMetricDecoder)");
+        }
 
         auto pfnCreateExp = context.zetDdiTable.MetricDecoderExp.pfnCreateExp;
 
@@ -5497,7 +7589,11 @@ namespace validation_layer
         zet_metric_decoder_exp_handle_t phMetricDecoder ///< [in] handle of the metric decoder object
         )
     {
-        context.logger->log_trace("zetMetricDecoderDestroyExp(phMetricDecoder)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricDecoderDestroyExp(phMetricDecoder);
+        } else {
+            context.logger->log_trace("zetMetricDecoderDestroyExp(phMetricDecoder)");
+        }
 
         auto pfnDestroyExp = context.zetDdiTable.MetricDecoderExp.pfnDestroyExp;
 
@@ -5549,7 +7645,11 @@ namespace validation_layer
                                                         ///< the hMetricDecoder handle provided.
         )
     {
-        context.logger->log_trace("zetMetricDecoderGetDecodableMetricsExp(hMetricDecoder, pCount, phMetrics)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricDecoderGetDecodableMetricsExp(hMetricDecoder, pCount, phMetrics);
+        } else {
+            context.logger->log_trace("zetMetricDecoderGetDecodableMetricsExp(hMetricDecoder, pCount, phMetrics)");
+        }
 
         auto pfnGetDecodableMetricsExp = context.zetDdiTable.MetricDecoderExp.pfnGetDecodableMetricsExp;
 
@@ -5573,6 +7673,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricDecoderGetDecodableMetricsExp(result, hMetricDecoder, pCount, phMetrics);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetDecodableMetricsExp( hMetricDecoder, pCount, phMetrics );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -5590,7 +7692,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zetMetricDecoderGetDecodableMetricsExp(driver_result, hMetricDecoder, pCount, phMetrics);
+        return logAndPropagateResult_zetMetricDecoderGetDecodableMetricsExp(driver_result, hMetricDecoder, pCount, phMetrics, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -5639,7 +7741,11 @@ namespace validation_layer
                                                         ///< decoded metric entries
         )
     {
-        context.logger->log_trace("zetMetricTracerDecodeExp(phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetricsLocal, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries)");
+        if (context.logInputArgs) {
+            logInputArgs_zetMetricTracerDecodeExp(phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries);
+        } else {
+            context.logger->log_trace("zetMetricTracerDecodeExp(phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetricsLocal, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries)");
+        }
 
         auto pfnDecodeExp = context.zetDdiTable.MetricTracerExp.pfnDecodeExp;
 
@@ -5663,6 +7769,10 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricTracerDecodeExp(result, phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries);
         }
 
+        const size_t pSetCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pSetCount != nullptr) ? static_cast<size_t>(*pSetCount) : 0;
+        const size_t pMetricEntriesCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pMetricEntriesCount != nullptr) ? static_cast<size_t>(*pMetricEntriesCount) : 0;
         auto driver_result = pfnDecodeExp( phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -5670,7 +7780,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zetMetricTracerDecodeExp(result, phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries);
         }
 
-        return logAndPropagateResult_zetMetricTracerDecodeExp(driver_result, phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries);
+        return logAndPropagateResult_zetMetricTracerDecodeExp(driver_result, phMetricDecoder, pRawDataSize, pRawData, metricsCount, phMetrics, pSetCount, pMetricEntriesCountPerSet, pMetricEntriesCount, pMetricEntries, pSetCountCapacity, pMetricEntriesCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -5684,7 +7794,11 @@ namespace validation_layer
         uint32_t value                                  ///< [in] marker value
         )
     {
-        context.logger->log_trace("zetCommandListAppendMarkerExp(hCommandList, hMetricGroup, value)");
+        if (context.logInputArgs) {
+            logInputArgs_zetCommandListAppendMarkerExp(hCommandList, hMetricGroup, value);
+        } else {
+            context.logger->log_trace("zetCommandListAppendMarkerExp(hCommandList, hMetricGroup, value)");
+        }
 
         auto pfnAppendMarkerExp = context.zetDdiTable.CommandListExp.pfnAppendMarkerExp;
 
@@ -5725,7 +7839,11 @@ namespace validation_layer
         zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be enabled.
         )
     {
-        context.logger->log_trace("zetDeviceEnableMetricsExp(hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDeviceEnableMetricsExp(hDevice);
+        } else {
+            context.logger->log_trace("zetDeviceEnableMetricsExp(hDevice)");
+        }
 
         auto pfnEnableMetricsExp = context.zetDdiTable.DeviceExp.pfnEnableMetricsExp;
 
@@ -5766,7 +7884,11 @@ namespace validation_layer
         zet_device_handle_t hDevice                     ///< [in] handle of the device where metrics collection has to be disabled
         )
     {
-        context.logger->log_trace("zetDeviceDisableMetricsExp(hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zetDeviceDisableMetricsExp(hDevice);
+        } else {
+            context.logger->log_trace("zetDeviceDisableMetricsExp(hDevice)");
+        }
 
         auto pfnDisableMetricsExp = context.zetDdiTable.DeviceExp.pfnDisableMetricsExp;
 
