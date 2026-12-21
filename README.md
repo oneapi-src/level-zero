@@ -63,8 +63,8 @@ The Level Zero Loader provides built-in logging controlled via environment varia
 
 | Environment Variable | Default | Description |
 |---|---|---|
-| `ZEL_ENABLE_LOADER_LOGGING` | `0` | Set to `1` to enable file logging |
-| `ZEL_LOADER_LOG_CONSOLE` | `0` | Set to `1` to enable console (stderr) logging, overrides file logging |
+| `ZEL_ENABLE_LOADER_LOGGING` | `0` | Set to `1` to enable logging (`2` for advanced configuration summary) |
+| `ZEL_LOADER_LOG_CONSOLE` | `0` | Set to `1` for console (stderr) or `2` for console (stdout), overrides file logging |
 | `ZEL_LOADER_LOGGING_LEVEL` | `warn` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `critical`, `off` |
 | `ZEL_LOADER_LOG_DIR` | `~/.oneapi_logs` | Directory to write the log file into |
 | `ZEL_LOADER_LOG_FILE` | `ze_loader.log` | Log filename |
@@ -76,14 +76,15 @@ The two flags control output as follows:
 
 | `ZEL_ENABLE_LOADER_LOGGING` | `ZEL_LOADER_LOG_CONSOLE` | Output |
 |---|---|---|
-| `0` (default) | `0` (default) | Logging disabled — no file or console output |
-| `0` | `1` | Console output to **stderr** at the configured level |
-| `1` | `0` | File output to `ZEL_LOADER_LOG_DIR/ZEL_LOADER_LOG_FILE` |
-| `1` | `1` | Console output to **stderr** — file path is ignored |
+| `0` (default) | any | Logging disabled — no file or console output |
+| `1` or `2` | `0` (default) | File output to `ZEL_LOADER_LOG_DIR/ZEL_LOADER_LOG_FILE` |
+| `1` or `2` | `1` | Console output to **stderr** — file path is ignored |
+| `1` or `2` | `2` | Console output to **stdout** — file path is ignored |
 
-> **Note:** When both `ZEL_ENABLE_LOADER_LOGGING=1` and `ZEL_LOADER_LOG_CONSOLE=1` are set,
-> output goes to the console only. The file path configuration is not used. If persistent file
-> capture is required, set `ZEL_LOADER_LOG_CONSOLE=0`.
+> **Note:** `ZEL_ENABLE_LOADER_LOGGING` must be enabled (`1` or `2`) for any output to be
+> produced. When `ZEL_LOADER_LOG_CONSOLE` is `1` (stderr) or `2` (stdout), output goes to
+> the console only and the file path configuration is not used. If persistent file capture
+> is required, set `ZEL_LOADER_LOG_CONSOLE=0`.
 
 The log directory (`ZEL_LOADER_LOG_DIR`) is created automatically on first use if it does not exist.
 
@@ -103,6 +104,11 @@ Supported pattern tokens:
 - `%$` — end color range
 - `%v` — log message
 
+To tag every line with the process and thread, e.g. for multi-process workloads:
+```
+ZEL_LOADER_LOG_PATTERN="[%Y-%m-%d %H:%M:%S.%e] [pid %P] [tid %t] [%l] %v"
+```
+
 # Logging API calls
 The Level Zero Loader will log all API calls whenever logging level is set to `trace` and
 validation layer is enabled. Following variables need to be set to enable API logging:
@@ -119,32 +125,43 @@ Otherwise, only error results will be printed in the API trace output.
 NOTE: This will become the default behavior in future releases. for now, please set the env var to enable this logging feature.
 
 By default logs will be written to the log file as described above. To print logs
-to stderr instead of a file, set `ZEL_LOADER_LOG_CONSOLE=1`. Note that when
-`ZEL_LOADER_LOG_CONSOLE=1`, the file path configuration is ignored — output goes
-to the console only.
+to the console instead of a file, set `ZEL_LOADER_LOG_CONSOLE=1` for stderr or
+`ZEL_LOADER_LOG_CONSOLE=2` for stdout. Note that when `ZEL_LOADER_LOG_CONSOLE` is
+set to `1` or `2`, the file path configuration is ignored — output goes to the
+console only.
 
-The API logging output format includes both function entry and exit information, showing parameter names on entry and parameter values with the result code on exit. Each log entry is timestamped and includes the thread-id, logger name, log level. Example output:
+The API logging output format includes both function entry and exit information, showing parameter names on entry and parameter values with the result code on exit. Descriptor and properties structures are unwrapped member by member: enumerations print as their names, flags as the names of the set bits (`|`-separated, unknown bits in hex), fixed-size arrays element by element, and every `pNext` extension chain is followed and each element decoded by its `stype` (an `stype` the loader does not know is printed in hex and the walk continues). Example output, with the pid/tid pattern above:
 
 ```
-[2026-02-13 18:51:29.960] [thread-id: 3139] [trace] zeDriverGet(pCount, phDrivers)
-[2026-02-13 18:51:29.960] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDriverGet(pCount=1, phDrivers=nullptr)
-[2026-02-13 18:51:29.960] [thread-id: 3139] [trace] zeDriverGet(pCount, phDrivers)
-[2026-02-13 18:51:29.960] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDriverGet(pCount=1, phDrivers=0x5651c11920f0)
-[2026-02-13 18:51:29.961010] [0x00007f5d45f57780] [info]    Default Driver retrieved at index 0
-[2026-02-13 18:51:29.961] [thread-id: 3139] [trace] zeContextCreate(hDriver, desc, phContext)
-[2026-02-13 18:51:29.961] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeContextCreate(hDriver=0x5651c1166418, desc={stype=0x7ffdb52dc060, flags=0}, phContext=0x5651c0276c48)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] zeDeviceGet(hDriver, pCount, phDevices)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDeviceGet(hDriver=0x5651c1166418, pCount=2, phDevices=nullptr)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] zeDeviceGet(hDriver, pCount, phDevices)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDeviceGet(hDriver=0x5651c1166418, pCount=2, phDevices=0x5651c1192230)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] zeDeviceGet(hDriver, pCount, phDevices)
-[2026-02-13 18:51:29.962] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDeviceGet(hDriver=0x5651c1166418, pCount=2, phDevices=nullptr)
-[2026-02-13 18:51:29.962692] [0x00007f5d45f57780] [info]    Default Device retrieved at index 0
-[2026-02-13 18:51:29.963] [thread-id: 3139] [trace] zeCommandQueueCreate(hContext, hDevice, desc, phCommandQueue)
-[2026-02-13 18:51:29.963] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeCommandQueueCreate(hContext=0x5651c0276c48, hDevice=0x5651c1166778, desc={stype=0x7ffdb52dbf90, ordinal=0, index=0, flags=0, mode=0x7ffdb52dbfac, priority=0x7ffdb52dbfb0}, phCommandQueue=0x5651c1192748)
-[2026-02-13 18:51:29.963] [thread-id: 3139] [trace] zeCommandListCreate(hContext, hDevice, desc, phCommandList)
-[2026-02-13 18:51:29.964] [thread-id: 3139] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeCommandListCreate(hContext=0x5651c0276c48, hDevice=0x5651c1166778, desc={stype=0x7ffdb52dbf70, commandQueueGroupOrdinal=0, flags=0}, phCommandList=0x5651c119af68)
-[2026-02-13 18:51:29.965] [thread-id: 3139] [trace] zeMemOpenIpcHandle(hContext, hDevice, handle, flags, pptr)
+[2026-11-27 10:24:24.624] [pid 3418434] [tid 140245431228224] [trace] zeContextCreate(hDriver, desc, phContext)
+[2026-11-27 10:24:24.624] [pid 3418434] [tid 140245431228224] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeContextCreate(hDriver=0x55e8c26ac108, desc={stype=ZE_STRUCTURE_TYPE_CONTEXT_DESC, pNext=nullptr, flags=0}, phContext=0x55e8c26aee48)
+[2026-11-27 10:24:24.624] [pid 3418434] [tid 140245431228224] [trace] zeMemAllocDevice(hContext, device_desc, size, alignment, hDevice, pptr)
+[2026-11-27 10:24:24.624] [pid 3418434] [tid 140245431228224] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeMemAllocDevice(hContext=0x55e8c26aee48, device_desc={stype=ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC, pNext={stype=ZE_STRUCTURE_TYPE_RELAXED_ALLOCATION_LIMITS_EXP_DESC, pNext=nullptr, flags=ZE_RELAXED_ALLOCATION_LIMITS_EXP_FLAG_MAX_SIZE}, flags=ZE_DEVICE_MEM_ALLOC_FLAG_BIAS_CACHED | ZE_DEVICE_MEM_ALLOC_FLAG_BIAS_INITIAL_PLACEMENT, ordinal=0}, size=4096, alignment=64, hDevice=0x55e8c2599788, pptr=0xffffd556aa7e0000)
+[2026-11-27 10:24:24.624] [pid 3418434] [tid 140245431228224] [trace] zeCommandListCreateImmediate(hContext, hDevice, altdesc, phCommandList)
+[2026-11-27 10:24:24.625] [pid 3418434] [tid 140245431228224] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeCommandListCreateImmediate(hContext=0x55e8c26aee48, hDevice=0x55e8c2599788, altdesc={stype=ZE_STRUCTURE_TYPE_COMMAND_QUEUE_DESC, pNext=nullptr, ordinal=0, index=0, flags=ZE_COMMAND_QUEUE_FLAG_IN_ORDER | 0x100, mode=ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS, priority=ZE_COMMAND_QUEUE_PRIORITY_HIGH}, phCommandList=0x55e8c26b0188)
+```
+
+On a successful call, arrays the driver returns (`[out]` and `[in,out]` parameters with a
+`[range(0, *pCount)]`, e.g. `phDrivers`, `phDevices`) print element by element, so returned
+handles can be followed through later calls. The number of elements is the count the driver
+wrote back, capped by the capacity the caller passed in.
+
+To print argument values on function entry as well, set
+`ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT=1`. The entry line is printed before the
+driver (and before parameter validation) runs, so only memory that holds caller input is read:
+- `[out]` parameters and device memory print as the address only.
+- Of an `[in,out]` structure only `stype` and the `stype` of each `pNext` element are printed;
+  the other members are written by the driver.
+- `[in,out]` counts and sizes (`pCount`, `pSize`, ...) print the value passed in; other
+  `[in,out]` values and buffers print as the address only.
+- `[in]` arrays print no more elements than their count parameter (at most 32), and as the
+  address only when the count is zero.
+
+```
+[2026-12-13 10:31:02.118] [pid 4061811] [tid 128396460969920] [trace] zeDeviceGet(hDriver=0x64aa5a5596d8, pCount=0, phDevices=nullptr)
+[2026-12-13 10:31:02.118] [pid 4061811] [tid 128396460969920] [trace] SUCCESS (ZE_RESULT_SUCCESS) in zeDeviceGet(hDriver=0x64aa5a5596d8, pCount=1, phDevices=nullptr)
+[2026-12-13 10:31:02.118] [pid 4061811] [tid 128396460969920] [trace] zeDeviceGetProperties(hDevice=0x64aa5a446d08, pDeviceProperties={stype=ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES, pNext=nullptr})
+[2026-12-13 10:31:02.119] [pid 4061811] [tid 128396460969920] [trace] zeEventPoolCreate(hContext=0x64aa5a55d1c8, desc={stype=ZE_STRUCTURE_TYPE_EVENT_POOL_DESC, pNext=nullptr, flags=ZE_EVENT_POOL_FLAG_HOST_VISIBLE, count=1}, numDevices=1, phDevices={0x64aa5a446d08}, phEventPool=0x7fffc26a1b08)
 ```
 
 

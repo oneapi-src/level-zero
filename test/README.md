@@ -157,6 +157,7 @@ Tests rely on environment variables to configure the loader behavior. These are 
 | `ZEL_TEST_NULL_DRIVER_DISABLE_DDI_EXT` | Disable DDI extension in null driver | `1` (single), `3` (both drivers) |
 | `ZEL_DRIVERS_ORDER` | Specify driver ordering preference | See [driver ordering documentation](../ZEL_DRIVERS_ORDER_Tests.md) |
 | `ZEL_LOADER_LOGGING_ENABLE_SUCCESS_PRINT` | Enable logging of successful API calls | `1` (enabled) |
+| `ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT` | Print argument values on API entry | `1` (enabled) |
 
 ### Example Environment Setup (Set by CTest)
 
@@ -264,6 +265,11 @@ Test the `ZEL_DRIVERS_ORDER` environment variable:
 Test parameter validation and error detection:
 - `tests_event_deadlock`
 - Tests in `loader_validation_layer.cpp`
+
+Run `ctest -R test_validation_layer_api_tracing` from the build directory to
+check API traces. For the `stdout` and `input_args` tests, CTest runs
+`check_api_trace.cmake` to verify stdout and stderr after the test process exits.
+Running the GoogleTest executable directly only checks the API calls.
 
 ### Tracing Layer Tests
 Test API call tracing functionality:

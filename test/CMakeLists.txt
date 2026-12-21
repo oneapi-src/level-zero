@@ -1226,6 +1226,18 @@ set_property(TEST test_validation_layer_api_tracing_immediate_cmdlist PROPERTY E
 add_test(NAME test_validation_layer_api_tracing_command_queue COMMAND tests --gtest_filter=ValidationLayerApiTracing.GivenValidationLayerEnabledWithTraceLevelLoggingWhenCallingCommandQueueApisThenTracingDoesNotCrash)
 set_property(TEST test_validation_layer_api_tracing_command_queue PROPERTY ENVIRONMENT "ZE_ENABLE_VALIDATION_LAYER=1;ZEL_ENABLE_LOADER_LOGGING=1;ZEL_LOADER_LOGGING_LEVEL=trace;ZE_ENABLE_NULL_DRIVER=1")
 
+add_test(NAME test_validation_layer_api_tracing_stdout
+  COMMAND "${CMAKE_COMMAND}" "-DTEST_EXE=$<TARGET_FILE:tests>" -DMODE=stdout
+          -DFILTER=ValidationLayerApiTracing.GivenValidationLayerEnabledWithStdoutSuccessTracingWhenCallingApisThenStructuredLogsArePrintedToStdout
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_api_trace.cmake")
+set_property(TEST test_validation_layer_api_tracing_stdout PROPERTY ENVIRONMENT "ZE_ENABLE_VALIDATION_LAYER=1;ZEL_ENABLE_LOADER_LOGGING=1;ZEL_LOADER_LOG_CONSOLE=2;ZEL_LOADER_LOGGING_LEVEL=trace;ZEL_LOADER_LOGGING_ENABLE_SUCCESS_PRINT=1;ZE_ENABLE_NULL_DRIVER=1;ZEL_TEST_NULL_DRIVER_TYPE=GPU")
+
+add_test(NAME test_validation_layer_api_tracing_input_args
+  COMMAND "${CMAKE_COMMAND}" "-DTEST_EXE=$<TARGET_FILE:tests>" -DMODE=input_args
+          -DFILTER=ValidationLayerApiTracing.GivenInputArgsPrintEnabledWhenCallingApisThenEntryLinesShowOnlyCallerInput
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/check_api_trace.cmake")
+set_property(TEST test_validation_layer_api_tracing_input_args PROPERTY ENVIRONMENT "ZE_ENABLE_VALIDATION_LAYER=1;ZEL_ENABLE_LOADER_LOGGING=1;ZEL_LOADER_LOG_CONSOLE=2;ZEL_LOADER_LOGGING_LEVEL=trace;ZEL_LOADER_LOGGING_ENABLE_SUCCESS_PRINT=1;ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT=1;ZE_ENABLE_PARAMETER_VALIDATION=1;ZE_ENABLE_NULL_DRIVER=1;ZEL_TEST_NULL_DRIVER_TYPE=GPU")
+
 # -----------------------------------------------------------------------------
 # Standalone unit test for the ZeLogger exit-time / teardown use-after-free fix.
 # Links ONLY level_zero_utils (no loader, drivers, or layers), so it is a true

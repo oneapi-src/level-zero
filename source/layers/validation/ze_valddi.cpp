@@ -10,6 +10,8 @@
  *
  */
 #include "ze_validation_layer.h"
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 
 // Define a macro for marking potentially unused functions
@@ -34,26 +36,80 @@ namespace validation_layer
         ze_event_handle_t *phEvent
     );
 
+    // Helpers for array arguments and for the entry line printed with
+    // ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT.  The entry line runs before the
+    // driver, so it reads only memory holding caller input.
+
+    // Array argument: never read past the element count given by its range
+    template <typename T>
+    static std::string arrayToString(const T* arr, size_t count) {
+        if (arr == nullptr) return "nullptr";
+        if (count == 0) return loader::to_string(static_cast<const void*>(arr));
+        const size_t maxElements = 32;
+        std::string out = "{";
+        for (size_t i = 0; i < count && i < maxElements; ++i) {
+            if (i) out += ", ";
+            out += loader::to_string(arr[i]);
+        }
+        if (count > maxElements) out += ", ... (" + std::to_string(count) + " elements)";
+        return out + "}";
+    }
+
+    // [in,out] structure: only stype and the pNext chain links are input, the
+    // members (and each chain element's members) are written by the driver
+    template <typename T>
+    static auto inputStructHeaderToString(const T* desc, int) -> decltype(loader::to_string(desc->stype), std::string()) {
+        if (desc == nullptr) return "nullptr";
+        struct chain_link_t { decltype(desc->stype) stype; const void* pNext; };
+        std::string out = "{stype=" + loader::to_string(desc->stype) + ", pNext=";
+        const void* next = desc->pNext;
+        size_t depth = 0;
+        for (; next != nullptr && depth < 32; ++depth) {
+            const auto* link = static_cast<const chain_link_t*>(next);
+            out += "{stype=" + loader::to_string(link->stype) + ", pNext=";
+            next = link->pNext;
+        }
+        out += next ? loader::to_string(next) + " (chain too deep)" : std::string("nullptr");
+        return out.append(depth + 1, '}');
+    }
+    template <typename T>
+    static std::string inputStructHeaderToString(const T* desc, long) {
+        return loader::to_string(static_cast<const void*>(desc));
+    }
+
     // Generate specific logAndPropagateResult functions for each API function
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeInit(
         ze_result_t result,
         ze_init_flags_t flags                           ///< [in] initialization flags.
                                                         ///< must be 0 (default) or a combination of ::ze_init_flag_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeInit(";
-        
-        
         oss << "flags=";
-        oss << loader::to_string(flags);
+        oss << loader::ze_init_flags_to_string(flags);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeInit(
+        ze_init_flags_t flags                           ///< [in] initialization flags.
+                                                        ///< must be 0 (default) or a combination of ::ze_init_flag_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeInit(";
+        oss << "flags=";
+        oss << loader::ze_init_flags_to_string(flags);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGet(
         ze_result_t result,
@@ -65,25 +121,59 @@ namespace validation_layer
         ze_driver_handle_t* phDrivers                   ///< [in,out][optional][range(0, *pCount)] array of driver instance handles.
                                                         ///< if count is less than the number of drivers available, then the loader
                                                         ///< shall only retrieve that number of drivers.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGet(";
-        
-        
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phDrivers=";
-        oss << loader::to_string(phDrivers);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phDrivers != nullptr && pCount != nullptr) {
+            oss << arrayToString(phDrivers, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phDrivers));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGet(
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of driver instances.
+                                                        ///< if count is zero, then the loader shall update the value with the
+                                                        ///< total number of drivers available.
+                                                        ///< if count is greater than the number of drivers available, then the
+                                                        ///< loader shall update the value with the correct number of drivers available.
+        ze_driver_handle_t* phDrivers                   ///< [in,out][optional][range(0, *pCount)] array of driver instance handles.
+                                                        ///< if count is less than the number of drivers available, then the loader
+                                                        ///< shall only retrieve that number of drivers.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGet(";
+        oss << "pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phDrivers=";
+        oss << loader::to_string(static_cast<const void*>(phDrivers));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeInitDrivers(
         ze_result_t result,
@@ -97,23 +187,30 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of drivers.
         ze_init_driver_type_desc_t* desc                ///< [in] descriptor containing the driver type initialization details
                                                         ///< including ::ze_init_driver_type_flag_t combinations.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeInitDrivers(";
-        
-        
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phDrivers=";
-        oss << loader::to_string(phDrivers);
-        
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phDrivers != nullptr && pCount != nullptr) {
+            oss << arrayToString(phDrivers, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phDrivers));
+        }
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
@@ -121,82 +218,162 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeInitDrivers(
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of driver instances.
+                                                        ///< if count is zero, then the loader shall update the value with the
+                                                        ///< total number of drivers available.
+                                                        ///< if count is greater than the number of drivers available, then the
+                                                        ///< loader shall update the value with the correct number of drivers available.
+        ze_driver_handle_t* phDrivers,                  ///< [in,out][optional][range(0, *pCount)] array of driver instance handles.
+                                                        ///< if count is less than the number of drivers available, then the loader
+                                                        ///< shall only retrieve that number of drivers.
+        ze_init_driver_type_desc_t* desc                ///< [in] descriptor containing the driver type initialization details
+                                                        ///< including ::ze_init_driver_type_flag_t combinations.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeInitDrivers(";
+        oss << "pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phDrivers=";
+        oss << loader::to_string(static_cast<const void*>(phDrivers));
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetApiVersion(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
         ze_api_version_t* version                       ///< [out] api version
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetApiVersion(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "version=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && version != nullptr) {
             oss << loader::to_string(*version);
         } else {
-            oss << loader::to_string(version);
+            oss << loader::to_string(static_cast<const void*>(version));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetApiVersion(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        ze_api_version_t* version                       ///< [out] api version
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetApiVersion(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", version=";
+        oss << loader::to_string(static_cast<const void*>(version));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetProperties(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
         ze_driver_properties_t* pDriverProperties       ///< [in,out] query result for driver properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetProperties(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pDriverProperties=";
-        oss << loader::to_string(pDriverProperties);
+        if (result == ZE_RESULT_SUCCESS && pDriverProperties != nullptr) {
+            oss << loader::to_string(pDriverProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pDriverProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetProperties(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        ze_driver_properties_t* pDriverProperties       ///< [in,out] query result for driver properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetProperties(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pDriverProperties=";
+        oss << inputStructHeaderToString(pDriverProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetIpcProperties(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
         ze_driver_ipc_properties_t* pIpcProperties      ///< [in,out] query result for IPC properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetIpcProperties(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pIpcProperties=";
-        oss << loader::to_string(pIpcProperties);
+        if (result == ZE_RESULT_SUCCESS && pIpcProperties != nullptr) {
+            oss << loader::to_string(pIpcProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pIpcProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetIpcProperties(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        ze_driver_ipc_properties_t* pIpcProperties      ///< [in,out] query result for IPC properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetIpcProperties(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pIpcProperties=";
+        oss << inputStructHeaderToString(pIpcProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetExtensionProperties(
         ze_result_t result,
@@ -211,29 +388,67 @@ namespace validation_layer
                                                         ///< extension properties.
                                                         ///< if count is less than the number of extension properties available,
                                                         ///< then driver shall only retrieve that number of extension properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetExtensionProperties(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pExtensionProperties=";
-        oss << loader::to_string(pExtensionProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pExtensionProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pExtensionProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pExtensionProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetExtensionProperties(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of extension properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of extension properties available.
+                                                        ///< if count is greater than the number of extension properties available,
+                                                        ///< then the driver shall update the value with the correct number of
+                                                        ///< extension properties available.
+        ze_driver_extension_properties_t* pExtensionProperties  ///< [in,out][optional][range(0, *pCount)] array of query results for
+                                                        ///< extension properties.
+                                                        ///< if count is less than the number of extension properties available,
+                                                        ///< then driver shall only retrieve that number of extension properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetExtensionProperties(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pExtensionProperties=";
+        oss << loader::to_string(static_cast<const void*>(pExtensionProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetExtensionFunctionAddress(
         ze_result_t result,
@@ -241,33 +456,49 @@ namespace validation_layer
         const char* name,                               ///< [in] extension function name
         void** ppFunctionAddress                        ///< [out] pointer to function pointer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetExtensionFunctionAddress(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "name=";
         oss << loader::to_string(name);
-        
         oss << ", ";
         oss << "ppFunctionAddress=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && ppFunctionAddress != nullptr) {
             oss << loader::to_string(*ppFunctionAddress);
         } else {
-            oss << loader::to_string(ppFunctionAddress);
+            oss << loader::to_string(static_cast<const void*>(ppFunctionAddress));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetExtensionFunctionAddress(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        const char* name,                               ///< [in] extension function name
+        void** ppFunctionAddress                        ///< [out] pointer to function pointer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetExtensionFunctionAddress(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", name=";
+        oss << loader::to_string(name);
+        oss << ", ppFunctionAddress=";
+        oss << loader::to_string(static_cast<const void*>(ppFunctionAddress));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetLastErrorDescription(
         ze_result_t result,
@@ -275,43 +506,74 @@ namespace validation_layer
         const char** ppString                           ///< [in,out] pointer to a null-terminated array of characters describing
                                                         ///< cause of error.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetLastErrorDescription(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "ppString=";
-        oss << loader::to_string(ppString);
+        if (result == ZE_RESULT_SUCCESS && ppString != nullptr) {
+            oss << loader::to_string(ppString);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(ppString));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetLastErrorDescription(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        const char** ppString                           ///< [in,out] pointer to a null-terminated array of characters describing
+                                                        ///< cause of error.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetLastErrorDescription(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", ppString=";
+        oss << loader::to_string(static_cast<const void*>(ppString));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverGetDefaultContext(
         ze_result_t result,
         ze_driver_handle_t hDriver                      ///< [in] handle of the driver instance
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverGetDefaultContext(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverGetDefaultContext(
+        ze_driver_handle_t hDriver                      ///< [in] handle of the driver instance
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverGetDefaultContext(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGet(
         ze_result_t result,
@@ -324,53 +586,107 @@ namespace validation_layer
         ze_device_handle_t* phDevices                   ///< [in,out][optional][range(0, *pCount)] array of handle of devices.
                                                         ///< if count is less than the number of devices available, then driver
                                                         ///< shall only retrieve that number of devices.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGet(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phDevices=";
-        oss << loader::to_string(phDevices);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phDevices != nullptr && pCount != nullptr) {
+            oss << arrayToString(phDevices, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phDevices));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGet(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of devices.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of devices available.
+                                                        ///< if count is greater than the number of devices available, then the
+                                                        ///< driver shall update the value with the correct number of devices available.
+        ze_device_handle_t* phDevices                   ///< [in,out][optional][range(0, *pCount)] array of handle of devices.
+                                                        ///< if count is less than the number of devices available, then driver
+                                                        ///< shall only retrieve that number of devices.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGet(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phDevices=";
+        oss << loader::to_string(static_cast<const void*>(phDevices));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetRootDevice(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device object
         ze_device_handle_t* phRootDevice                ///< [in,out] parent root device.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetRootDevice(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "phRootDevice=";
-        oss << loader::to_string(phRootDevice);
+        if (result == ZE_RESULT_SUCCESS && phRootDevice != nullptr) {
+            oss << loader::to_string(phRootDevice);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phRootDevice));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetRootDevice(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        ze_device_handle_t* phRootDevice                ///< [in,out] parent root device.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetRootDevice(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", phRootDevice=";
+        oss << loader::to_string(static_cast<const void*>(phRootDevice));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetSubDevices(
         ze_result_t result,
@@ -383,101 +699,191 @@ namespace validation_layer
         ze_device_handle_t* phSubdevices                ///< [in,out][optional][range(0, *pCount)] array of handle of sub-devices.
                                                         ///< if count is less than the number of sub-devices available, then driver
                                                         ///< shall only retrieve that number of sub-devices.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetSubDevices(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phSubdevices=";
-        oss << loader::to_string(phSubdevices);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phSubdevices != nullptr && pCount != nullptr) {
+            oss << arrayToString(phSubdevices, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phSubdevices));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetSubDevices(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of sub-devices.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of sub-devices available.
+                                                        ///< if count is greater than the number of sub-devices available, then the
+                                                        ///< driver shall update the value with the correct number of sub-devices available.
+        ze_device_handle_t* phSubdevices                ///< [in,out][optional][range(0, *pCount)] array of handle of sub-devices.
+                                                        ///< if count is less than the number of sub-devices available, then driver
+                                                        ///< shall only retrieve that number of sub-devices.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetSubDevices(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phSubdevices=";
+        oss << loader::to_string(static_cast<const void*>(phSubdevices));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_properties_t* pDeviceProperties       ///< [in,out] query result for device properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pDeviceProperties=";
-        oss << loader::to_string(pDeviceProperties);
+        if (result == ZE_RESULT_SUCCESS && pDeviceProperties != nullptr) {
+            oss << loader::to_string(pDeviceProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pDeviceProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_properties_t* pDeviceProperties       ///< [in,out] query result for device properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pDeviceProperties=";
+        oss << inputStructHeaderToString(pDeviceProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetComputeProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_compute_properties_t* pComputeProperties  ///< [in,out] query result for compute properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetComputeProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pComputeProperties=";
-        oss << loader::to_string(pComputeProperties);
+        if (result == ZE_RESULT_SUCCESS && pComputeProperties != nullptr) {
+            oss << loader::to_string(pComputeProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pComputeProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetComputeProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_compute_properties_t* pComputeProperties  ///< [in,out] query result for compute properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetComputeProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pComputeProperties=";
+        oss << inputStructHeaderToString(pComputeProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetModuleProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_module_properties_t* pModuleProperties///< [in,out] query result for module properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetModuleProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pModuleProperties=";
-        oss << loader::to_string(pModuleProperties);
+        if (result == ZE_RESULT_SUCCESS && pModuleProperties != nullptr) {
+            oss << loader::to_string(pModuleProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pModuleProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetModuleProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_module_properties_t* pModuleProperties///< [in,out] query result for module properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetModuleProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pModuleProperties=";
+        oss << inputStructHeaderToString(pModuleProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetCommandQueueGroupProperties(
         ze_result_t result,
@@ -497,29 +903,72 @@ namespace validation_layer
                                                         ///< then the driver shall only retrieve that number of command queue group properties.
                                                         ///< The order of properties in the array corresponds to the command queue
                                                         ///< group ordinal.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetCommandQueueGroupProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pCommandQueueGroupProperties=";
-        oss << loader::to_string(pCommandQueueGroupProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pCommandQueueGroupProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pCommandQueueGroupProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCommandQueueGroupProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetCommandQueueGroupProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of available command queue groups.
+                                                        ///< If count is zero, then the driver shall update the value with the
+                                                        ///< total number of command queue groups available.
+                                                        ///< If count is less than the number of command queue groups available,
+                                                        ///< then the driver shall only retrieve command queue group properties for
+                                                        ///< the given number of command queue groups.
+                                                        ///< If count is greater than or equal to the number of command queue
+                                                        ///< groups available, then the driver shall retrieve command queue group
+                                                        ///< properties for all available command queue groups.
+        ze_command_queue_group_properties_t* pCommandQueueGroupProperties   ///< [in,out][optional][range(0, *pCount)] array of query results for
+                                                        ///< command queue group properties.
+                                                        ///< If count is less than the number of command queue groups available,
+                                                        ///< then the driver shall only retrieve that number of command queue group properties.
+                                                        ///< The order of properties in the array corresponds to the command queue
+                                                        ///< group ordinal.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetCommandQueueGroupProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pCommandQueueGroupProperties=";
+        oss << loader::to_string(static_cast<const void*>(pCommandQueueGroupProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetMemoryProperties(
         ze_result_t result,
@@ -534,53 +983,109 @@ namespace validation_layer
                                                         ///< memory properties.
                                                         ///< if count is less than the number of memory properties available, then
                                                         ///< driver shall only retrieve that number of memory properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetMemoryProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pMemProperties=";
-        oss << loader::to_string(pMemProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pMemProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pMemProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMemProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetMemoryProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of memory properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of memory properties available.
+                                                        ///< if count is greater than the number of memory properties available,
+                                                        ///< then the driver shall update the value with the correct number of
+                                                        ///< memory properties available.
+        ze_device_memory_properties_t* pMemProperties   ///< [in,out][optional][range(0, *pCount)] array of query results for
+                                                        ///< memory properties.
+                                                        ///< if count is less than the number of memory properties available, then
+                                                        ///< driver shall only retrieve that number of memory properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetMemoryProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pMemProperties=";
+        oss << loader::to_string(static_cast<const void*>(pMemProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetMemoryAccessProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_memory_access_properties_t* pMemAccessProperties  ///< [in,out] query result for memory access properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetMemoryAccessProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pMemAccessProperties=";
-        oss << loader::to_string(pMemAccessProperties);
+        if (result == ZE_RESULT_SUCCESS && pMemAccessProperties != nullptr) {
+            oss << loader::to_string(pMemAccessProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMemAccessProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetMemoryAccessProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_memory_access_properties_t* pMemAccessProperties  ///< [in,out] query result for memory access properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetMemoryAccessProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pMemAccessProperties=";
+        oss << inputStructHeaderToString(pMemAccessProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetCacheProperties(
         ze_result_t result,
@@ -594,77 +1099,150 @@ namespace validation_layer
         ze_device_cache_properties_t* pCacheProperties  ///< [in,out][optional][range(0, *pCount)] array of query results for cache properties.
                                                         ///< if count is less than the number of cache properties available, then
                                                         ///< driver shall only retrieve that number of cache properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetCacheProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pCacheProperties=";
-        oss << loader::to_string(pCacheProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pCacheProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pCacheProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCacheProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetCacheProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of cache properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of cache properties available.
+                                                        ///< if count is greater than the number of cache properties available,
+                                                        ///< then the driver shall update the value with the correct number of
+                                                        ///< cache properties available.
+        ze_device_cache_properties_t* pCacheProperties  ///< [in,out][optional][range(0, *pCount)] array of query results for cache properties.
+                                                        ///< if count is less than the number of cache properties available, then
+                                                        ///< driver shall only retrieve that number of cache properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetCacheProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pCacheProperties=";
+        oss << loader::to_string(static_cast<const void*>(pCacheProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetImageProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_image_properties_t* pImageProperties  ///< [in,out] query result for image properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetImageProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pImageProperties=";
-        oss << loader::to_string(pImageProperties);
+        if (result == ZE_RESULT_SUCCESS && pImageProperties != nullptr) {
+            oss << loader::to_string(pImageProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pImageProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetImageProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_image_properties_t* pImageProperties  ///< [in,out] query result for image properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetImageProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pImageProperties=";
+        oss << inputStructHeaderToString(pImageProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetExternalMemoryProperties(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_device_external_memory_properties_t* pExternalMemoryProperties   ///< [in,out] query result for external memory properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetExternalMemoryProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pExternalMemoryProperties=";
-        oss << loader::to_string(pExternalMemoryProperties);
+        if (result == ZE_RESULT_SUCCESS && pExternalMemoryProperties != nullptr) {
+            oss << loader::to_string(pExternalMemoryProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pExternalMemoryProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetExternalMemoryProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_external_memory_properties_t* pExternalMemoryProperties   ///< [in,out] query result for external memory properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetExternalMemoryProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pExternalMemoryProperties=";
+        oss << inputStructHeaderToString(pExternalMemoryProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetP2PProperties(
         ze_result_t result,
@@ -672,28 +1250,48 @@ namespace validation_layer
         ze_device_handle_t hPeerDevice,                 ///< [in] handle of the peer device with the allocation
         ze_device_p2p_properties_t* pP2PProperties      ///< [in,out] Peer-to-Peer properties between source and peer device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetP2PProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hPeerDevice=";
         oss << loader::to_string(hPeerDevice);
-        
         oss << ", ";
         oss << "pP2PProperties=";
-        oss << loader::to_string(pP2PProperties);
+        if (result == ZE_RESULT_SUCCESS && pP2PProperties != nullptr) {
+            oss << loader::to_string(pP2PProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pP2PProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetP2PProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device performing the access
+        ze_device_handle_t hPeerDevice,                 ///< [in] handle of the peer device with the allocation
+        ze_device_p2p_properties_t* pP2PProperties      ///< [in,out] Peer-to-Peer properties between source and peer device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetP2PProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hPeerDevice=";
+        oss << loader::to_string(hPeerDevice);
+        oss << ", pP2PProperties=";
+        oss << inputStructHeaderToString(pP2PProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceCanAccessPeer(
         ze_result_t result,
@@ -701,52 +1299,80 @@ namespace validation_layer
         ze_device_handle_t hPeerDevice,                 ///< [in] handle of the peer device with the allocation
         ze_bool_t* value                                ///< [out] returned access capability
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceCanAccessPeer(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hPeerDevice=";
         oss << loader::to_string(hPeerDevice);
-        
         oss << ", ";
         oss << "value=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && value != nullptr) {
-            oss << loader::to_string(*value);
+            oss << loader::to_string_bool(*value);
         } else {
-            oss << loader::to_string(value);
+            oss << loader::to_string(static_cast<const void*>(value));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceCanAccessPeer(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device performing the access
+        ze_device_handle_t hPeerDevice,                 ///< [in] handle of the peer device with the allocation
+        ze_bool_t* value                                ///< [out] returned access capability
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceCanAccessPeer(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hPeerDevice=";
+        oss << loader::to_string(hPeerDevice);
+        oss << ", value=";
+        oss << loader::to_string(static_cast<const void*>(value));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetStatus(
         ze_result_t result,
         ze_device_handle_t hDevice                      ///< [in] handle of the device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetStatus(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetStatus(
+        ze_device_handle_t hDevice                      ///< [in] handle of the device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetStatus(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetGlobalTimestamps(
         ze_result_t result,
@@ -761,86 +1387,135 @@ namespace validation_layer
                                                         ///< For example: deviceTimestampinNS = (deviceTimestamp &
                                                         ///< timestampValidBits) * 1/timerResolution.(when timer resolution is in cycle/sec)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetGlobalTimestamps(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hostTimestamp=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && hostTimestamp != nullptr) {
             oss << loader::to_string(*hostTimestamp);
         } else {
-            oss << loader::to_string(hostTimestamp);
+            oss << loader::to_string(static_cast<const void*>(hostTimestamp));
         }
-        
         oss << ", ";
         oss << "deviceTimestamp=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && deviceTimestamp != nullptr) {
             oss << loader::to_string(*deviceTimestamp);
         } else {
-            oss << loader::to_string(deviceTimestamp);
+            oss << loader::to_string(static_cast<const void*>(deviceTimestamp));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetGlobalTimestamps(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint64_t* hostTimestamp,                        ///< [out] value of the Host's global timestamp in nanoseconds at the time
+                                                        ///< of invoking the function.
+        uint64_t* deviceTimestamp                       ///< [out] value of the Device's global timestamp in tick counts at the
+                                                        ///< time of invoking the function.
+                                                        ///< To get the devicetime stamp in nanoseconds, resolve the tick counts
+                                                        ///< using the timestampValidBits as mask together with timerResolution
+                                                        ///< members of the ::ze_device_properties_t structure.
+                                                        ///< For example: deviceTimestampinNS = (deviceTimestamp &
+                                                        ///< timestampValidBits) * 1/timerResolution.(when timer resolution is in cycle/sec)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetGlobalTimestamps(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hostTimestamp=";
+        oss << loader::to_string(static_cast<const void*>(hostTimestamp));
+        oss << ", deviceTimestamp=";
+        oss << loader::to_string(static_cast<const void*>(deviceTimestamp));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceSynchronize(
         ze_result_t result,
         ze_device_handle_t hDevice                      ///< [in] handle of the device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceSynchronize(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceSynchronize(
+        ze_device_handle_t hDevice                      ///< [in] handle of the device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceSynchronize(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetAggregatedCopyOffloadIncrementValue(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         uint32_t* incrementValue                        ///< [out] increment value that can be used for Event creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetAggregatedCopyOffloadIncrementValue(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "incrementValue=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && incrementValue != nullptr) {
             oss << loader::to_string(*incrementValue);
         } else {
-            oss << loader::to_string(incrementValue);
+            oss << loader::to_string(static_cast<const void*>(incrementValue));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetAggregatedCopyOffloadIncrementValue(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint32_t* incrementValue                        ///< [out] increment value that can be used for Event creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetAggregatedCopyOffloadIncrementValue(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", incrementValue=";
+        oss << loader::to_string(static_cast<const void*>(incrementValue));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetCounterBasedEventMaxValue(
         ze_result_t result,
@@ -849,29 +1524,45 @@ namespace validation_layer
                                                         ///< storage and that may be passed as `completionValue` when creating a
                                                         ///< Counter Based Event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetCounterBasedEventMaxValue(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "maxValue=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && maxValue != nullptr) {
             oss << loader::to_string(*maxValue);
         } else {
-            oss << loader::to_string(maxValue);
+            oss << loader::to_string(static_cast<const void*>(maxValue));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetCounterBasedEventMaxValue(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint64_t* maxValue                              ///< [out] maximum value that may appear under externally managed counter
+                                                        ///< storage and that may be passed as `completionValue` when creating a
+                                                        ///< Counter Based Event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetCounterBasedEventMaxValue(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", maxValue=";
+        oss << loader::to_string(static_cast<const void*>(maxValue));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetRuntimeRequirements(
         ze_result_t result,
@@ -881,61 +1572,106 @@ namespace validation_layer
         size_t* pSize,                                  ///< [in,out] size of requirements string in bytes.
         char* pRequirements                             ///< [in,out][optional] holds results of the query.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetRuntimeRequirements(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pObjDesc=";
         oss << loader::to_string(pObjDesc);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pRequirements=";
-        oss << loader::to_string(pRequirements);
+        if (result == ZE_RESULT_SUCCESS && pRequirements != nullptr) {
+            oss << loader::to_string(pRequirements);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pRequirements));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetRuntimeRequirements(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const void* pObjDesc,                           ///< [in] describes the object for which the requirements are to be
+                                                        ///< gathered
+        size_t* pSize,                                  ///< [in,out] size of requirements string in bytes.
+        char* pRequirements                             ///< [in,out][optional] holds results of the query.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetRuntimeRequirements(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pObjDesc=";
+        oss << loader::to_string(static_cast<const void*>(pObjDesc));
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pRequirements=";
+        oss << loader::to_string(static_cast<const void*>(pRequirements));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetRuntimeRequirementsKey(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         const char** pKey                               ///< [out] returned key
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetRuntimeRequirementsKey(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pKey=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pKey != nullptr) {
             oss << loader::to_string(*pKey);
         } else {
-            oss << loader::to_string(pKey);
+            oss << loader::to_string(static_cast<const void*>(pKey));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetRuntimeRequirementsKey(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const char** pKey                               ///< [out] returned key
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetRuntimeRequirementsKey(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pKey=";
+        oss << loader::to_string(static_cast<const void*>(pKey));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceValidateRuntimeRequirements(
         ze_result_t result,
@@ -945,33 +1681,51 @@ namespace validation_layer
                                                         ///< previously retrieved from the device.
         ze_validate_runtime_requirements_output_t* pOut ///< [in][out] Output of the validation call.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceValidateRuntimeRequirements(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pRequirements=";
         oss << loader::to_string(pRequirements);
-        
         oss << ", ";
         oss << "pOut=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pOut != nullptr) {
             oss << loader::to_string(*pOut);
         } else {
-            oss << loader::to_string(pOut);
+            oss << loader::to_string(static_cast<const void*>(pOut));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceValidateRuntimeRequirements(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const char* pRequirements,                      ///< [in] requirements to be validated. Requirements should be
+                                                        ///< null-terminated plain text representation of runtime requirements
+                                                        ///< previously retrieved from the device.
+        ze_validate_runtime_requirements_output_t* pOut ///< [in][out] Output of the validation call.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceValidateRuntimeRequirements(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pRequirements=";
+        oss << loader::to_string(pRequirements);
+        oss << ", pOut=";
+        oss << inputStructHeaderToString(pOut, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextCreate(
         ze_result_t result,
@@ -979,33 +1733,49 @@ namespace validation_layer
         const ze_context_desc_t* desc,                  ///< [in] pointer to context descriptor
         ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextCreate(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phContext=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phContext != nullptr) {
             oss << loader::to_string(*phContext);
         } else {
-            oss << loader::to_string(phContext);
+            oss << loader::to_string(static_cast<const void*>(phContext));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextCreate(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver object
+        const ze_context_desc_t* desc,                  ///< [in] pointer to context descriptor
+        ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextCreate(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phContext=";
+        oss << loader::to_string(static_cast<const void*>(phContext));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextCreateEx(
         ze_result_t result,
@@ -1023,79 +1793,131 @@ namespace validation_layer
                                                         ///< devices in this array.
         ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextCreateEx(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "numDevices=";
         oss << loader::to_string(numDevices);
-        
         oss << ", ";
         oss << "phDevices=";
         oss << loader::to_string(phDevices);
-        
         oss << ", ";
         oss << "phContext=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phContext != nullptr) {
             oss << loader::to_string(*phContext);
         } else {
-            oss << loader::to_string(phContext);
+            oss << loader::to_string(static_cast<const void*>(phContext));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextCreateEx(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver object
+        const ze_context_desc_t* desc,                  ///< [in] pointer to context descriptor
+        uint32_t numDevices,                            ///< [in][optional] number of device handles; must be 0 if `nullptr ==
+                                                        ///< phDevices`
+        ze_device_handle_t* phDevices,                  ///< [in][optional][range(0, numDevices)] array of device handles which
+                                                        ///< context has visibility.
+                                                        ///< if nullptr, then all devices and any sub-devices supported by the
+                                                        ///< driver instance are
+                                                        ///< visible to the context.
+                                                        ///< otherwise, the context only has visibility to the devices and any
+                                                        ///< sub-devices of the
+                                                        ///< devices in this array.
+        ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextCreateEx(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", numDevices=";
+        oss << loader::to_string(numDevices);
+        oss << ", phDevices=";
+        oss << arrayToString(phDevices, static_cast<size_t>(numDevices));
+        oss << ", phContext=";
+        oss << loader::to_string(static_cast<const void*>(phContext));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextDestroy(
         ze_result_t result,
         ze_context_handle_t hContext                    ///< [in][release] handle of context object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextDestroy(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextDestroy(
+        ze_context_handle_t hContext                    ///< [in][release] handle of context object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextDestroy(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextGetStatus(
         ze_result_t result,
         ze_context_handle_t hContext                    ///< [in] handle of context object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextGetStatus(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextGetStatus(
+        ze_context_handle_t hContext                    ///< [in] handle of context object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextGetStatus(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueCreate(
         ze_result_t result,
@@ -1104,56 +1926,86 @@ namespace validation_layer
         const ze_command_queue_desc_t* desc,            ///< [in] pointer to command queue descriptor
         ze_command_queue_handle_t* phCommandQueue       ///< [out] pointer to handle of command queue object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phCommandQueue=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phCommandQueue != nullptr) {
             oss << loader::to_string(*phCommandQueue);
         } else {
-            oss << loader::to_string(phCommandQueue);
+            oss << loader::to_string(static_cast<const void*>(phCommandQueue));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        const ze_command_queue_desc_t* desc,            ///< [in] pointer to command queue descriptor
+        ze_command_queue_handle_t* phCommandQueue       ///< [out] pointer to handle of command queue object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phCommandQueue=";
+        oss << loader::to_string(static_cast<const void*>(phCommandQueue));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueDestroy(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue         ///< [in][release] handle of command queue object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueDestroy(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueDestroy(
+        ze_command_queue_handle_t hCommandQueue         ///< [in][release] handle of command queue object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueDestroy(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueExecuteCommandLists(
         ze_result_t result,
@@ -1163,32 +2015,51 @@ namespace validation_layer
                                                         ///< to execute
         ze_fence_handle_t hFence                        ///< [in][optional] handle of the fence to signal on completion
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueExecuteCommandLists(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "numCommandLists=";
         oss << loader::to_string(numCommandLists);
-        
         oss << ", ";
         oss << "phCommandLists=";
         oss << loader::to_string(phCommandLists);
-        
         oss << ", ";
         oss << "hFence=";
         oss << loader::to_string(hFence);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueExecuteCommandLists(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        uint32_t numCommandLists,                       ///< [in] number of command lists to execute
+        ze_command_list_handle_t* phCommandLists,       ///< [in][range(0, numCommandLists)] list of handles of the command lists
+                                                        ///< to execute
+        ze_fence_handle_t hFence                        ///< [in][optional] handle of the fence to signal on completion
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueExecuteCommandLists(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", numCommandLists=";
+        oss << loader::to_string(numCommandLists);
+        oss << ", phCommandLists=";
+        oss << arrayToString(phCommandLists, static_cast<size_t>(numCommandLists));
+        oss << ", hFence=";
+        oss << loader::to_string(hFence);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueSynchronize(
         ze_result_t result,
@@ -1201,18 +2072,16 @@ namespace validation_layer
                                                         ///< Due to external dependencies, timeout may be rounded to the closest
                                                         ///< value allowed by the accuracy of those dependencies.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueSynchronize(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "timeout=";
         oss << loader::to_string(timeout);
@@ -1220,150 +2089,242 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueSynchronize(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        uint64_t timeout                                ///< [in] if non-zero, then indicates the maximum time (in nanoseconds) to
+                                                        ///< yield before returning ::ZE_RESULT_SUCCESS or ::ZE_RESULT_NOT_READY;
+                                                        ///< if zero, then immediately returns the status of the command queue;
+                                                        ///< if `UINT64_MAX`, then function will not return until complete or
+                                                        ///< device is lost.
+                                                        ///< Due to external dependencies, timeout may be rounded to the closest
+                                                        ///< value allowed by the accuracy of those dependencies.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueSynchronize(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", timeout=";
+        oss << loader::to_string(timeout);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetOrdinal(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
         uint32_t* pOrdinal                              ///< [out] command queue group ordinal
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetOrdinal(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "pOrdinal=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pOrdinal != nullptr) {
             oss << loader::to_string(*pOrdinal);
         } else {
-            oss << loader::to_string(pOrdinal);
+            oss << loader::to_string(static_cast<const void*>(pOrdinal));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetOrdinal(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        uint32_t* pOrdinal                              ///< [out] command queue group ordinal
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetOrdinal(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", pOrdinal=";
+        oss << loader::to_string(static_cast<const void*>(pOrdinal));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetIndex(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
         uint32_t* pIndex                                ///< [out] command queue index within the group
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetIndex(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "pIndex=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIndex != nullptr) {
             oss << loader::to_string(*pIndex);
         } else {
-            oss << loader::to_string(pIndex);
+            oss << loader::to_string(static_cast<const void*>(pIndex));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetIndex(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        uint32_t* pIndex                                ///< [out] command queue index within the group
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetIndex(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", pIndex=";
+        oss << loader::to_string(static_cast<const void*>(pIndex));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetFlags(
         ze_result_t result,
         ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
         ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command queue creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetFlags(";
-        
-        
         oss << "hCmdQueue=";
         oss << loader::to_string(hCmdQueue);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_command_queue_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetFlags(
+        ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
+        ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command queue creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetFlags(";
+        oss << "hCmdQueue=";
+        oss << loader::to_string(hCmdQueue);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetMode(
         ze_result_t result,
         ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
         ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command queue creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetMode(";
-        
-        
         oss << "hCmdQueue=";
         oss << loader::to_string(hCmdQueue);
-        
         oss << ", ";
         oss << "pMode=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pMode != nullptr) {
             oss << loader::to_string(*pMode);
         } else {
-            oss << loader::to_string(pMode);
+            oss << loader::to_string(static_cast<const void*>(pMode));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetMode(
+        ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
+        ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command queue creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetMode(";
+        oss << "hCmdQueue=";
+        oss << loader::to_string(hCmdQueue);
+        oss << ", pMode=";
+        oss << loader::to_string(static_cast<const void*>(pMode));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetPriority(
         ze_result_t result,
         ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
         ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command queue creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetPriority(";
-        
-        
         oss << "hCmdQueue=";
         oss << loader::to_string(hCmdQueue);
-        
         oss << ", ";
         oss << "pPriority=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pPriority != nullptr) {
             oss << loader::to_string(*pPriority);
         } else {
-            oss << loader::to_string(pPriority);
+            oss << loader::to_string(static_cast<const void*>(pPriority));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetPriority(
+        ze_command_queue_handle_t hCmdQueue,            ///< [in] handle of the command queue
+        ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command queue creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetPriority(";
+        oss << "hCmdQueue=";
+        oss << loader::to_string(hCmdQueue);
+        oss << ", pPriority=";
+        oss << loader::to_string(static_cast<const void*>(pPriority));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListCreate(
         ze_result_t result,
@@ -1372,37 +2333,55 @@ namespace validation_layer
         const ze_command_list_desc_t* desc,             ///< [in] pointer to command list descriptor
         ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phCommandList=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phCommandList != nullptr) {
             oss << loader::to_string(*phCommandList);
         } else {
-            oss << loader::to_string(phCommandList);
+            oss << loader::to_string(static_cast<const void*>(phCommandList));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        const ze_command_list_desc_t* desc,             ///< [in] pointer to command list descriptor
+        ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phCommandList=";
+        oss << loader::to_string(static_cast<const void*>(phCommandList));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListCreateImmediate(
         ze_result_t result,
@@ -1411,94 +2390,148 @@ namespace validation_layer
         const ze_command_queue_desc_t* altdesc,         ///< [in] pointer to command queue descriptor
         ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListCreateImmediate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "altdesc=";
         oss << loader::to_string(altdesc);
-        
         oss << ", ";
         oss << "phCommandList=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phCommandList != nullptr) {
             oss << loader::to_string(*phCommandList);
         } else {
-            oss << loader::to_string(phCommandList);
+            oss << loader::to_string(static_cast<const void*>(phCommandList));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListCreateImmediate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        const ze_command_queue_desc_t* altdesc,         ///< [in] pointer to command queue descriptor
+        ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListCreateImmediate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", altdesc=";
+        oss << loader::to_string(altdesc);
+        oss << ", phCommandList=";
+        oss << loader::to_string(static_cast<const void*>(phCommandList));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListDestroy(
         ze_result_t result,
         ze_command_list_handle_t hCommandList           ///< [in][release] handle of command list object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListDestroy(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListDestroy(
+        ze_command_list_handle_t hCommandList           ///< [in][release] handle of command list object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListDestroy(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListClose(
         ze_result_t result,
         ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to close
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListClose(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListClose(
+        ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to close
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListClose(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListReset(
         ze_result_t result,
         ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to reset
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListReset(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListReset(
+        ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to reset
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListReset(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendWriteGlobalTimestamp(
         ze_result_t result,
@@ -1511,36 +2544,59 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before executing query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendWriteGlobalTimestamp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
-        oss << loader::to_string(dstptr);
-        
+        oss << loader::to_string(static_cast<const void*>(dstptr));
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendWriteGlobalTimestamp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint64_t* dstptr,                               ///< [in,out] pointer to memory where timestamp value will be written; must
+                                                        ///< be 8byte-aligned.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing query;
+                                                        ///< must be 0 if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before executing query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendWriteGlobalTimestamp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListHostSynchronize(
         ze_result_t result,
@@ -1553,18 +2609,16 @@ namespace validation_layer
                                                         ///< Due to external dependencies, timeout may be rounded to the closest
                                                         ///< value allowed by the accuracy of those dependencies.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListHostSynchronize(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "timeout=";
         oss << loader::to_string(timeout);
@@ -1572,92 +2626,156 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListHostSynchronize(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the immediate command list
+        uint64_t timeout                                ///< [in] if non-zero, then indicates the maximum time (in nanoseconds) to
+                                                        ///< yield before returning ::ZE_RESULT_SUCCESS or ::ZE_RESULT_NOT_READY;
+                                                        ///< if zero, then immediately returns the status of the immediate command list;
+                                                        ///< if `UINT64_MAX`, then function will not return until complete or
+                                                        ///< device is lost.
+                                                        ///< Due to external dependencies, timeout may be rounded to the closest
+                                                        ///< value allowed by the accuracy of those dependencies.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListHostSynchronize(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", timeout=";
+        oss << loader::to_string(timeout);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetDeviceHandle(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_device_handle_t* phDevice                    ///< [out] handle of the device on which the command list was created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetDeviceHandle(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "phDevice=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phDevice != nullptr) {
             oss << loader::to_string(*phDevice);
         } else {
-            oss << loader::to_string(phDevice);
+            oss << loader::to_string(static_cast<const void*>(phDevice));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetDeviceHandle(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_device_handle_t* phDevice                    ///< [out] handle of the device on which the command list was created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetDeviceHandle(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", phDevice=";
+        oss << loader::to_string(static_cast<const void*>(phDevice));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetContextHandle(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_context_handle_t* phContext                  ///< [out] handle of the context on which the command list was created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetContextHandle(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "phContext=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phContext != nullptr) {
             oss << loader::to_string(*phContext);
         } else {
-            oss << loader::to_string(phContext);
+            oss << loader::to_string(static_cast<const void*>(phContext));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetContextHandle(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_context_handle_t* phContext                  ///< [out] handle of the context on which the command list was created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetContextHandle(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", phContext=";
+        oss << loader::to_string(static_cast<const void*>(phContext));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetOrdinal(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         uint32_t* pOrdinal                              ///< [out] command queue group ordinal to which command list is submitted
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetOrdinal(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pOrdinal=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pOrdinal != nullptr) {
             oss << loader::to_string(*pOrdinal);
         } else {
-            oss << loader::to_string(pOrdinal);
+            oss << loader::to_string(static_cast<const void*>(pOrdinal));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetOrdinal(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t* pOrdinal                              ///< [out] command queue group ordinal to which command list is submitted
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetOrdinal(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pOrdinal=";
+        oss << loader::to_string(static_cast<const void*>(pOrdinal));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateGetIndex(
         ze_result_t result,
@@ -1665,29 +2783,44 @@ namespace validation_layer
         uint32_t* pIndex                                ///< [out] command queue index within the group to which the immediate
                                                         ///< command list is submitted
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateGetIndex(";
-        
-        
         oss << "hCommandListImmediate=";
         oss << loader::to_string(hCommandListImmediate);
-        
         oss << ", ";
         oss << "pIndex=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIndex != nullptr) {
             oss << loader::to_string(*pIndex);
         } else {
-            oss << loader::to_string(pIndex);
+            oss << loader::to_string(static_cast<const void*>(pIndex));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateGetIndex(
+        ze_command_list_handle_t hCommandListImmediate, ///< [in] handle of the immediate command list
+        uint32_t* pIndex                                ///< [out] command queue index within the group to which the immediate
+                                                        ///< command list is submitted
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateGetIndex(";
+        oss << "hCommandListImmediate=";
+        oss << loader::to_string(hCommandListImmediate);
+        oss << ", pIndex=";
+        oss << loader::to_string(static_cast<const void*>(pIndex));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListIsImmediate(
         ze_result_t result,
@@ -1695,145 +2828,216 @@ namespace validation_layer
         ze_bool_t* pIsImmediate                         ///< [out] Boolean indicating whether the command list is an immediate
                                                         ///< command list (true) or not (false)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListIsImmediate(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pIsImmediate=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIsImmediate != nullptr) {
-            oss << loader::to_string(*pIsImmediate);
+            oss << loader::to_string_bool(*pIsImmediate);
         } else {
-            oss << loader::to_string(pIsImmediate);
+            oss << loader::to_string(static_cast<const void*>(pIsImmediate));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListIsImmediate(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_bool_t* pIsImmediate                         ///< [out] Boolean indicating whether the command list is an immediate
+                                                        ///< command list (true) or not (false)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListIsImmediate(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pIsImmediate=";
+        oss << loader::to_string(static_cast<const void*>(pIsImmediate));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetFlags(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_command_list_flags_t* pFlags                 ///< [out] pointer to flags used during command list creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetFlags(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_command_list_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetFlags(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_command_list_flags_t* pFlags                 ///< [out] pointer to flags used during command list creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetFlags(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateGetFlags(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command list creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateGetFlags(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_command_queue_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateGetFlags(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command list creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateGetFlags(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateGetMode(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command list creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateGetMode(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pMode=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pMode != nullptr) {
             oss << loader::to_string(*pMode);
         } else {
-            oss << loader::to_string(pMode);
+            oss << loader::to_string(static_cast<const void*>(pMode));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateGetMode(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command list creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateGetMode(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pMode=";
+        oss << loader::to_string(static_cast<const void*>(pMode));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateGetPriority(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command list creation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateGetPriority(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pPriority=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pPriority != nullptr) {
             oss << loader::to_string(*pPriority);
         } else {
-            oss << loader::to_string(pPriority);
+            oss << loader::to_string(static_cast<const void*>(pPriority));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateGetPriority(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command list creation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateGetPriority(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pPriority=";
+        oss << loader::to_string(static_cast<const void*>(pPriority));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendBarrier(
         ze_result_t result,
@@ -1844,32 +3048,52 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before executing barrier
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendBarrier(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendBarrier(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing barrier;
+                                                        ///< must be 0 if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before executing barrier
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendBarrier(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryRangesBarrier(
         ze_result_t result,
@@ -1883,38 +3107,31 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before executing barrier
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryRangesBarrier(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numRanges=";
         oss << loader::to_string(numRanges);
-        
         oss << ", ";
         oss << "pRangeSizes=";
         oss << loader::to_string(pRangeSizes);
-        
         oss << ", ";
         oss << "pRanges=";
         oss << loader::to_string(pRanges);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -1922,29 +3139,76 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryRangesBarrier(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numRanges,                             ///< [in] number of memory ranges
+        const size_t* pRangeSizes,                      ///< [in][range(0, numRanges)] array of sizes of memory range
+        const void** pRanges,                           ///< [in][range(0, numRanges)] array of memory ranges
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing barrier;
+                                                        ///< must be 0 if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before executing barrier
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryRangesBarrier(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numRanges=";
+        oss << loader::to_string(numRanges);
+        oss << ", pRangeSizes=";
+        oss << arrayToString(pRangeSizes, static_cast<size_t>(numRanges));
+        oss << ", pRanges=";
+        oss << arrayToString(pRanges, static_cast<size_t>(numRanges));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextSystemBarrier(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of context object
         ze_device_handle_t hDevice                      ///< [in] handle of the device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextSystemBarrier(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextSystemBarrier(
+        ze_context_handle_t hContext,                   ///< [in] handle of context object
+        ze_device_handle_t hDevice                      ///< [in] handle of the device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextSystemBarrier(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryCopy(
         ze_result_t result,
@@ -1958,44 +3222,70 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryCopy(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryCopy(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        size_t size,                                    ///< [in] size in bytes to copy
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryCopy(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryCopyWithParameters(
         ze_result_t result,
@@ -2010,48 +3300,76 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryCopyWithParameters(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryCopyWithParameters(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        size_t size,                                    ///< [in] size in bytes to copy
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryCopyWithParameters(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryFill(
         ze_result_t result,
@@ -2066,48 +3384,76 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryFill(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pattern=";
         oss << loader::to_string(pattern);
-        
         oss << ", ";
         oss << "pattern_size=";
         oss << loader::to_string(pattern_size);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryFill(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* ptr,                                      ///< [in] pointer to memory to initialize
+        const void* pattern,                            ///< [in] pointer to value to initialize memory to
+        size_t pattern_size,                            ///< [in] size in bytes of the value to initialize memory to
+        size_t size,                                    ///< [in] size in bytes to initialize
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryFill(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pattern=";
+        oss << loader::to_string(static_cast<const void*>(pattern));
+        oss << ", pattern_size=";
+        oss << loader::to_string(pattern_size);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryFillWithParameters(
         ze_result_t result,
@@ -2123,52 +3469,82 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryFillWithParameters(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pattern=";
         oss << loader::to_string(pattern);
-        
         oss << ", ";
         oss << "pattern_size=";
         oss << loader::to_string(pattern_size);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryFillWithParameters(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* ptr,                                      ///< [in] pointer to memory to initialize
+        const void* pattern,                            ///< [in] pointer to value to initialize memory to
+        size_t pattern_size,                            ///< [in] size in bytes of the value to initialize memory to
+        size_t size,                                    ///< [in] size in bytes to initialize
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryFillWithParameters(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pattern=";
+        oss << loader::to_string(static_cast<const void*>(pattern));
+        oss << ", pattern_size=";
+        oss << loader::to_string(pattern_size);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryCopyRegion(
         ze_result_t result,
@@ -2191,64 +3567,104 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryCopyRegion(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "dstRegion=";
         oss << loader::to_string(dstRegion);
-        
         oss << ", ";
         oss << "dstPitch=";
         oss << loader::to_string(dstPitch);
-        
         oss << ", ";
         oss << "dstSlicePitch=";
         oss << loader::to_string(dstSlicePitch);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "srcRegion=";
         oss << loader::to_string(srcRegion);
-        
         oss << ", ";
         oss << "srcPitch=";
         oss << loader::to_string(srcPitch);
-        
         oss << ", ";
         oss << "srcSlicePitch=";
         oss << loader::to_string(srcSlicePitch);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryCopyRegion(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        const ze_copy_region_t* dstRegion,              ///< [in] pointer to destination region to copy to
+        uint32_t dstPitch,                              ///< [in] destination pitch in bytes
+        uint32_t dstSlicePitch,                         ///< [in] destination slice pitch in bytes. This is required for 3D region
+                                                        ///< copies where the `depth` member of ::ze_copy_region_t is not 0,
+                                                        ///< otherwise it's ignored.
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        const ze_copy_region_t* srcRegion,              ///< [in] pointer to source region to copy from
+        uint32_t srcPitch,                              ///< [in] source pitch in bytes
+        uint32_t srcSlicePitch,                         ///< [in] source slice pitch in bytes. This is required for 3D region
+                                                        ///< copies where the `depth` member of ::ze_copy_region_t is not 0,
+                                                        ///< otherwise it's ignored.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryCopyRegion(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", dstRegion=";
+        oss << loader::to_string(dstRegion);
+        oss << ", dstPitch=";
+        oss << loader::to_string(dstPitch);
+        oss << ", dstSlicePitch=";
+        oss << loader::to_string(dstSlicePitch);
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", srcRegion=";
+        oss << loader::to_string(srcRegion);
+        oss << ", srcPitch=";
+        oss << loader::to_string(srcPitch);
+        oss << ", srcSlicePitch=";
+        oss << loader::to_string(srcSlicePitch);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryCopyFromContext(
         ze_result_t result,
@@ -2263,48 +3679,76 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryCopyFromContext(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "hContextSrc=";
         oss << loader::to_string(hContextSrc);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryCopyFromContext(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        ze_context_handle_t hContextSrc,                ///< [in] handle of source context object
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        size_t size,                                    ///< [in] size in bytes to copy
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryCopyFromContext(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", hContextSrc=";
+        oss << loader::to_string(hContextSrc);
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopy(
         ze_result_t result,
@@ -2317,40 +3761,64 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopy(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hDstImage=";
         oss << loader::to_string(hDstImage);
-        
         oss << ", ";
         oss << "hSrcImage=";
         oss << loader::to_string(hSrcImage);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopy(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        ze_image_handle_t hDstImage,                    ///< [in] handle of destination image to copy to
+        ze_image_handle_t hSrcImage,                    ///< [in] handle of source image to copy from
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopy(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hDstImage=";
+        oss << loader::to_string(hDstImage);
+        oss << ", hSrcImage=";
+        oss << loader::to_string(hSrcImage);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopyRegion(
         ze_result_t result,
@@ -2365,48 +3833,76 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopyRegion(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hDstImage=";
         oss << loader::to_string(hDstImage);
-        
         oss << ", ";
         oss << "hSrcImage=";
         oss << loader::to_string(hSrcImage);
-        
         oss << ", ";
         oss << "pDstRegion=";
         oss << loader::to_string(pDstRegion);
-        
         oss << ", ";
         oss << "pSrcRegion=";
         oss << loader::to_string(pSrcRegion);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopyRegion(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        ze_image_handle_t hDstImage,                    ///< [in] handle of destination image to copy to
+        ze_image_handle_t hSrcImage,                    ///< [in] handle of source image to copy from
+        const ze_image_region_t* pDstRegion,            ///< [in][optional] destination region descriptor
+        const ze_image_region_t* pSrcRegion,            ///< [in][optional] source region descriptor
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopyRegion(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hDstImage=";
+        oss << loader::to_string(hDstImage);
+        oss << ", hSrcImage=";
+        oss << loader::to_string(hSrcImage);
+        oss << ", pDstRegion=";
+        oss << loader::to_string(pDstRegion);
+        oss << ", pSrcRegion=";
+        oss << loader::to_string(pSrcRegion);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopyToMemory(
         ze_result_t result,
@@ -2420,44 +3916,70 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopyToMemory(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "hSrcImage=";
         oss << loader::to_string(hSrcImage);
-        
         oss << ", ";
         oss << "pSrcRegion=";
         oss << loader::to_string(pSrcRegion);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopyToMemory(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        ze_image_handle_t hSrcImage,                    ///< [in] handle of source image to copy from
+        const ze_image_region_t* pSrcRegion,            ///< [in][optional] source region descriptor
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopyToMemory(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", hSrcImage=";
+        oss << loader::to_string(hSrcImage);
+        oss << ", pSrcRegion=";
+        oss << loader::to_string(pSrcRegion);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopyFromMemory(
         ze_result_t result,
@@ -2471,38 +3993,31 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopyFromMemory(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hDstImage=";
         oss << loader::to_string(hDstImage);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "pDstRegion=";
         oss << loader::to_string(pDstRegion);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -2510,34 +4025,83 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopyFromMemory(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        ze_image_handle_t hDstImage,                    ///< [in] handle of destination image to copy to
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        const ze_image_region_t* pDstRegion,            ///< [in][optional] destination region descriptor
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopyFromMemory(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hDstImage=";
+        oss << loader::to_string(hDstImage);
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", pDstRegion=";
+        oss << loader::to_string(pDstRegion);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemoryPrefetch(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
         const void* ptr,                                ///< [in] pointer to start of the memory range to prefetch
         size_t size                                     ///< [in] size in bytes of the memory range to prefetch
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemoryPrefetch(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemoryPrefetch(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        const void* ptr,                                ///< [in] pointer to start of the memory range to prefetch
+        size_t size                                     ///< [in] size in bytes of the memory range to prefetch
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemoryPrefetch(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendMemAdvise(
         ze_result_t result,
@@ -2547,36 +4111,56 @@ namespace validation_layer
         size_t size,                                    ///< [in] Size in bytes of the memory range
         ze_memory_advice_t advice                       ///< [in] Memory advice for the memory range
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendMemAdvise(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "advice=";
         oss << loader::to_string(advice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendMemAdvise(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        ze_device_handle_t hDevice,                     ///< [in] device associated with the memory advice
+        const void* ptr,                                ///< [in] Pointer to the start of the memory range
+        size_t size,                                    ///< [in] Size in bytes of the memory range
+        ze_memory_advice_t advice                       ///< [in] Memory advice for the memory range
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendMemAdvise(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", advice=";
+        oss << loader::to_string(advice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolCreate(
         ze_result_t result,
@@ -2590,60 +4174,96 @@ namespace validation_layer
                                                         ///< driver instance.
         ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "numDevices=";
         oss << loader::to_string(numDevices);
-        
         oss << ", ";
         oss << "phDevices=";
         oss << loader::to_string(phDevices);
-        
         oss << ", ";
         oss << "phEventPool=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEventPool != nullptr) {
             oss << loader::to_string(*phEventPool);
         } else {
-            oss << loader::to_string(phEventPool);
+            oss << loader::to_string(static_cast<const void*>(phEventPool));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const ze_event_pool_desc_t* desc,               ///< [in] pointer to event pool descriptor
+        uint32_t numDevices,                            ///< [in][optional] number of device handles; must be 0 if `nullptr ==
+                                                        ///< phDevices`
+        ze_device_handle_t* phDevices,                  ///< [in][optional][range(0, numDevices)] array of device handles which
+                                                        ///< have visibility to the event pool.
+                                                        ///< if nullptr, then event pool is visible to all devices supported by the
+                                                        ///< driver instance.
+        ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", numDevices=";
+        oss << loader::to_string(numDevices);
+        oss << ", phDevices=";
+        oss << arrayToString(phDevices, static_cast<size_t>(numDevices));
+        oss << ", phEventPool=";
+        oss << loader::to_string(static_cast<const void*>(phEventPool));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolDestroy(
         ze_result_t result,
         ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolDestroy(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolDestroy(
+        ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolDestroy(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCreate(
         ze_result_t result,
@@ -2651,33 +4271,49 @@ namespace validation_layer
         const ze_event_desc_t* desc,                    ///< [in] pointer to event descriptor
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCreate(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phEvent=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEvent != nullptr) {
             oss << loader::to_string(*phEvent);
         } else {
-            oss << loader::to_string(phEvent);
+            oss << loader::to_string(static_cast<const void*>(phEvent));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCreate(
+        ze_event_pool_handle_t hEventPool,              ///< [in] handle of the event pool
+        const ze_event_desc_t* desc,                    ///< [in] pointer to event descriptor
+        ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCreate(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phEvent=";
+        oss << loader::to_string(static_cast<const void*>(phEvent));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCounterBasedCreate(
         ze_result_t result,
@@ -2686,85 +4322,129 @@ namespace validation_layer
         const ze_event_counter_based_desc_t* desc,      ///< [in] pointer to counter based event descriptor
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCounterBasedCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phEvent=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEvent != nullptr) {
             oss << loader::to_string(*phEvent);
         } else {
-            oss << loader::to_string(phEvent);
+            oss << loader::to_string(static_cast<const void*>(phEvent));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCounterBasedCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        const ze_event_counter_based_desc_t* desc,      ///< [in] pointer to counter based event descriptor
+        ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCounterBasedCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phEvent=";
+        oss << loader::to_string(static_cast<const void*>(phEvent));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventDestroy(
         ze_result_t result,
         ze_event_handle_t hEvent                        ///< [in][release] handle of event object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventDestroy(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventDestroy(
+        ze_event_handle_t hEvent                        ///< [in][release] handle of event object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventDestroy(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolGetIpcHandle(
         ze_result_t result,
         ze_event_pool_handle_t hEventPool,              ///< [in] handle of event pool object
         ze_ipc_event_pool_handle_t* phIpc               ///< [out] Returned IPC event handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolGetIpcHandle(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
-        
         oss << ", ";
         oss << "phIpc=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phIpc != nullptr) {
             oss << loader::to_string(*phIpc);
         } else {
-            oss << loader::to_string(phIpc);
+            oss << loader::to_string(static_cast<const void*>(phIpc));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolGetIpcHandle(
+        ze_event_pool_handle_t hEventPool,              ///< [in] handle of event pool object
+        ze_ipc_event_pool_handle_t* phIpc               ///< [out] Returned IPC event handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolGetIpcHandle(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ", phIpc=";
+        oss << loader::to_string(static_cast<const void*>(phIpc));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolPutIpcHandle(
         ze_result_t result,
@@ -2772,24 +4452,39 @@ namespace validation_layer
                                                         ///< handle
         ze_ipc_event_pool_handle_t hIpc                 ///< [in] IPC event pool handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolPutIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hIpc=";
         oss << loader::to_string(hIpc);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolPutIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object associated with the IPC event pool
+                                                        ///< handle
+        ze_ipc_event_pool_handle_t hIpc                 ///< [in] IPC event pool handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolPutIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hIpc=";
+        oss << loader::to_string(hIpc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolOpenIpcHandle(
         ze_result_t result,
@@ -2798,81 +4493,124 @@ namespace validation_layer
         ze_ipc_event_pool_handle_t hIpc,                ///< [in] IPC event pool handle
         ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolOpenIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hIpc=";
         oss << loader::to_string(hIpc);
-        
         oss << ", ";
         oss << "phEventPool=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEventPool != nullptr) {
             oss << loader::to_string(*phEventPool);
         } else {
-            oss << loader::to_string(phEventPool);
+            oss << loader::to_string(static_cast<const void*>(phEventPool));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolOpenIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object to associate with the IPC event pool
+                                                        ///< handle
+        ze_ipc_event_pool_handle_t hIpc,                ///< [in] IPC event pool handle
+        ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolOpenIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hIpc=";
+        oss << loader::to_string(hIpc);
+        oss << ", phEventPool=";
+        oss << loader::to_string(static_cast<const void*>(phEventPool));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolCloseIpcHandle(
         ze_result_t result,
         ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolCloseIpcHandle(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolCloseIpcHandle(
+        ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolCloseIpcHandle(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCounterBasedGetIpcHandle(
         ze_result_t result,
         ze_event_handle_t hEvent,                       ///< [in] handle of event object
         ze_ipc_event_counter_based_handle_t* phIpc      ///< [out] Returned IPC event handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCounterBasedGetIpcHandle(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "phIpc=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phIpc != nullptr) {
             oss << loader::to_string(*phIpc);
         } else {
-            oss << loader::to_string(phIpc);
+            oss << loader::to_string(static_cast<const void*>(phIpc));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCounterBasedGetIpcHandle(
+        ze_event_handle_t hEvent,                       ///< [in] handle of event object
+        ze_ipc_event_counter_based_handle_t* phIpc      ///< [out] Returned IPC event handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCounterBasedGetIpcHandle(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", phIpc=";
+        oss << loader::to_string(static_cast<const void*>(phIpc));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCounterBasedOpenIpcHandle(
         ze_result_t result,
@@ -2881,52 +4619,81 @@ namespace validation_layer
         ze_ipc_event_counter_based_handle_t hIpc,       ///< [in] IPC event handle
         ze_event_handle_t* phEvent                      ///< [out] pointer handle of event object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCounterBasedOpenIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hIpc=";
         oss << loader::to_string(hIpc);
-        
         oss << ", ";
         oss << "phEvent=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEvent != nullptr) {
             oss << loader::to_string(*phEvent);
         } else {
-            oss << loader::to_string(phEvent);
+            oss << loader::to_string(static_cast<const void*>(phEvent));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCounterBasedOpenIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object to associate with the IPC event
+                                                        ///< handle
+        ze_ipc_event_counter_based_handle_t hIpc,       ///< [in] IPC event handle
+        ze_event_handle_t* phEvent                      ///< [out] pointer handle of event object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCounterBasedOpenIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hIpc=";
+        oss << loader::to_string(hIpc);
+        oss << ", phEvent=";
+        oss << loader::to_string(static_cast<const void*>(phEvent));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCounterBasedCloseIpcHandle(
         ze_result_t result,
         ze_event_handle_t hEvent                        ///< [in][release] handle of event object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCounterBasedCloseIpcHandle(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCounterBasedCloseIpcHandle(
+        ze_event_handle_t hEvent                        ///< [in][release] handle of event object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCounterBasedCloseIpcHandle(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventCounterBasedGetDeviceAddress(
         ze_result_t result,
@@ -2934,62 +4701,92 @@ namespace validation_layer
         uint64_t* completionValue,                      ///< [in][out] completion value
         uint64_t* deviceAddress                         ///< [in][out] counter device address
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventCounterBasedGetDeviceAddress(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "completionValue=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && completionValue != nullptr) {
             oss << loader::to_string(*completionValue);
         } else {
-            oss << loader::to_string(completionValue);
+            oss << loader::to_string(static_cast<const void*>(completionValue));
         }
-        
         oss << ", ";
         oss << "deviceAddress=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && deviceAddress != nullptr) {
             oss << loader::to_string(*deviceAddress);
         } else {
-            oss << loader::to_string(deviceAddress);
+            oss << loader::to_string(static_cast<const void*>(deviceAddress));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventCounterBasedGetDeviceAddress(
+        ze_event_handle_t hEvent,                       ///< [in] handle of event object
+        uint64_t* completionValue,                      ///< [in][out] completion value
+        uint64_t* deviceAddress                         ///< [in][out] counter device address
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventCounterBasedGetDeviceAddress(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", completionValue=";
+        oss << loader::to_string(static_cast<const void*>(completionValue));
+        oss << ", deviceAddress=";
+        oss << loader::to_string(static_cast<const void*>(deviceAddress));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendSignalEvent(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendSignalEvent(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendSignalEvent(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendSignalEvent(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendSignalEventWithParameters(
         ze_result_t result,
@@ -2997,28 +4794,44 @@ namespace validation_layer
         const void * pNext,                             ///< [in][optional] additional parameters passed to the function
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendSignalEventWithParameters(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendSignalEventWithParameters(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const void * pNext,                             ///< [in][optional] additional parameters passed to the function
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendSignalEventWithParameters(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendWaitOnEvents(
         ze_result_t result,
@@ -3027,28 +4840,45 @@ namespace validation_layer
         ze_event_handle_t* phEvents                     ///< [in][range(0, numEvents)] handles of the events to wait on before
                                                         ///< continuing
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendWaitOnEvents(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numEvents=";
         oss << loader::to_string(numEvents);
-        
         oss << ", ";
         oss << "phEvents=";
         oss << loader::to_string(phEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendWaitOnEvents(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numEvents,                             ///< [in] number of events to wait on before continuing
+        ze_event_handle_t* phEvents                     ///< [in][range(0, numEvents)] handles of the events to wait on before
+                                                        ///< continuing
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendWaitOnEvents(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numEvents=";
+        oss << loader::to_string(numEvents);
+        oss << ", phEvents=";
+        oss << arrayToString(phEvents, static_cast<size_t>(numEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendWaitOnEventsWithParameters(
         ze_result_t result,
@@ -3058,26 +4888,22 @@ namespace validation_layer
         ze_event_handle_t* phEvents                     ///< [in][range(0, numEvents)] handles of the events to wait on before
                                                         ///< continuing
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendWaitOnEventsWithParameters(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "numEvents=";
         oss << loader::to_string(numEvents);
-        
         oss << ", ";
         oss << "phEvents=";
         oss << loader::to_string(phEvents);
@@ -3085,24 +4911,59 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendWaitOnEventsWithParameters(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const void * pNext,                             ///< [in][optional] additional parameters passed to the function
+        uint32_t numEvents,                             ///< [in] number of events to wait on before continuing
+        ze_event_handle_t* phEvents                     ///< [in][range(0, numEvents)] handles of the events to wait on before
+                                                        ///< continuing
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendWaitOnEventsWithParameters(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", numEvents=";
+        oss << loader::to_string(numEvents);
+        oss << ", phEvents=";
+        oss << arrayToString(phEvents, static_cast<size_t>(numEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventHostSignal(
         ze_result_t result,
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventHostSignal(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventHostSignal(
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventHostSignal(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventHostSynchronize(
         ze_result_t result,
@@ -3115,18 +4976,16 @@ namespace validation_layer
                                                         ///< Due to external dependencies, timeout may be rounded to the closest
                                                         ///< value allowed by the accuracy of those dependencies.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventHostSynchronize(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "timeout=";
         oss << loader::to_string(timeout);
@@ -3134,42 +4993,74 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventHostSynchronize(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        uint64_t timeout                                ///< [in] if non-zero, then indicates the maximum time (in nanoseconds) to
+                                                        ///< yield before returning ::ZE_RESULT_SUCCESS or ::ZE_RESULT_NOT_READY;
+                                                        ///< if zero, then operates exactly like ::zeEventQueryStatus;
+                                                        ///< if `UINT64_MAX`, then function will not return until complete or
+                                                        ///< device is lost.
+                                                        ///< Due to external dependencies, timeout may be rounded to the closest
+                                                        ///< value allowed by the accuracy of those dependencies.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventHostSynchronize(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", timeout=";
+        oss << loader::to_string(timeout);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventQueryStatus(
         ze_result_t result,
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventQueryStatus(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventQueryStatus(
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventQueryStatus(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendEventReset(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendEventReset(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
@@ -3177,48 +5068,94 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendEventReset(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendEventReset(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventHostReset(
         ze_result_t result,
         ze_event_handle_t hEvent                        ///< [in] handle of the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventHostReset(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventHostReset(
+        ze_event_handle_t hEvent                        ///< [in] handle of the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventHostReset(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventQueryKernelTimestamp(
         ze_result_t result,
         ze_event_handle_t hEvent,                       ///< [in] handle of the event
         ze_kernel_timestamp_result_t* dstptr            ///< [in,out] pointer to memory for where timestamp result will be written.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventQueryKernelTimestamp(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "dstptr=";
-        oss << loader::to_string(dstptr);
+        if (result == ZE_RESULT_SUCCESS && dstptr != nullptr) {
+            oss << loader::to_string(dstptr);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(dstptr));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventQueryKernelTimestamp(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_kernel_timestamp_result_t* dstptr            ///< [in,out] pointer to memory for where timestamp result will be written.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventQueryKernelTimestamp(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", dstptr=";
+        oss << inputStructHeaderToString(dstptr, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendQueryKernelTimestamps(
         ze_result_t result,
@@ -3236,42 +5173,38 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before executing query
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendQueryKernelTimestamps(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numEvents=";
         oss << loader::to_string(numEvents);
-        
         oss << ", ";
         oss << "phEvents=";
         oss << loader::to_string(phEvents);
-        
         oss << ", ";
         oss << "dstptr=";
-        oss << loader::to_string(dstptr);
-        
+        if (result == ZE_RESULT_SUCCESS && dstptr != nullptr) {
+            oss << loader::to_string(dstptr);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(dstptr));
+        }
         oss << ", ";
         oss << "pOffsets=";
         oss << loader::to_string(pOffsets);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -3279,34 +5212,87 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendQueryKernelTimestamps(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numEvents,                             ///< [in] the number of timestamp events to query
+        ze_event_handle_t* phEvents,                    ///< [in][range(0, numEvents)] handles of timestamp events to query
+        void* dstptr,                                   ///< [in,out] pointer to memory where ::ze_kernel_timestamp_result_t will
+                                                        ///< be written; must be size-aligned.
+        const size_t* pOffsets,                         ///< [in][optional][range(0, numEvents)] offset, in bytes, to write
+                                                        ///< results; address must be 4byte-aligned and offsets must be
+                                                        ///< size-aligned.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing query;
+                                                        ///< must be 0 if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before executing query
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendQueryKernelTimestamps(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numEvents=";
+        oss << loader::to_string(numEvents);
+        oss << ", phEvents=";
+        oss << arrayToString(phEvents, static_cast<size_t>(numEvents));
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", pOffsets=";
+        oss << arrayToString(pOffsets, static_cast<size_t>(numEvents));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventGetEventPool(
         ze_result_t result,
         ze_event_handle_t hEvent,                       ///< [in] handle of the event
         ze_event_pool_handle_t* phEventPool             ///< [out] handle of the event pool for the event
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventGetEventPool(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "phEventPool=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phEventPool != nullptr) {
             oss << loader::to_string(*phEventPool);
         } else {
-            oss << loader::to_string(phEventPool);
+            oss << loader::to_string(static_cast<const void*>(phEventPool));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventGetEventPool(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_event_pool_handle_t* phEventPool             ///< [out] handle of the event pool for the event
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventGetEventPool(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", phEventPool=";
+        oss << loader::to_string(static_cast<const void*>(phEventPool));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventGetSignalScope(
         ze_result_t result,
@@ -3315,29 +5301,45 @@ namespace validation_layer
                                                         ///< hierarchies that are flushed on a signal action before the event is
                                                         ///< triggered. May be 0 or a valid combination of ::ze_event_scope_flag_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventGetSignalScope(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "pSignalScope=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pSignalScope != nullptr) {
-            oss << loader::to_string(*pSignalScope);
+            oss << loader::ze_event_scope_flags_to_string(*pSignalScope);
         } else {
-            oss << loader::to_string(pSignalScope);
+            oss << loader::to_string(static_cast<const void*>(pSignalScope));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventGetSignalScope(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_event_scope_flags_t* pSignalScope            ///< [out] signal event scope. This is the scope of relevant cache
+                                                        ///< hierarchies that are flushed on a signal action before the event is
+                                                        ///< triggered. May be 0 or a valid combination of ::ze_event_scope_flag_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventGetSignalScope(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", pSignalScope=";
+        oss << loader::to_string(static_cast<const void*>(pSignalScope));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventGetWaitScope(
         ze_result_t result,
@@ -3346,58 +5348,88 @@ namespace validation_layer
                                                         ///< hierarchies invalidated on a wait action after the event is complete.
                                                         ///< May be 0 or a valid combination of ::ze_event_scope_flag_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventGetWaitScope(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "pWaitScope=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pWaitScope != nullptr) {
-            oss << loader::to_string(*pWaitScope);
+            oss << loader::ze_event_scope_flags_to_string(*pWaitScope);
         } else {
-            oss << loader::to_string(pWaitScope);
+            oss << loader::to_string(static_cast<const void*>(pWaitScope));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventGetWaitScope(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_event_scope_flags_t* pWaitScope              ///< [out] wait event scope. This is the scope of relevant cache
+                                                        ///< hierarchies invalidated on a wait action after the event is complete.
+                                                        ///< May be 0 or a valid combination of ::ze_event_scope_flag_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventGetWaitScope(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", pWaitScope=";
+        oss << loader::to_string(static_cast<const void*>(pWaitScope));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolGetContextHandle(
         ze_result_t result,
         ze_event_pool_handle_t hEventPool,              ///< [in] handle of the event pool
         ze_context_handle_t* phContext                  ///< [out] handle of the context on which the event pool was created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolGetContextHandle(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
-        
         oss << ", ";
         oss << "phContext=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phContext != nullptr) {
             oss << loader::to_string(*phContext);
         } else {
-            oss << loader::to_string(phContext);
+            oss << loader::to_string(static_cast<const void*>(phContext));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolGetContextHandle(
+        ze_event_pool_handle_t hEventPool,              ///< [in] handle of the event pool
+        ze_context_handle_t* phContext                  ///< [out] handle of the context on which the event pool was created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolGetContextHandle(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ", phContext=";
+        oss << loader::to_string(static_cast<const void*>(phContext));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventPoolGetFlags(
         ze_result_t result,
@@ -3405,29 +5437,44 @@ namespace validation_layer
         ze_event_pool_flags_t* pFlags                   ///< [out] creation flags used to create the event pool; may be 0 or a
                                                         ///< valid combination of ::ze_event_pool_flag_t
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventPoolGetFlags(";
-        
-        
         oss << "hEventPool=";
         oss << loader::to_string(hEventPool);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_event_pool_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventPoolGetFlags(
+        ze_event_pool_handle_t hEventPool,              ///< [in] handle of the event pool
+        ze_event_pool_flags_t* pFlags                   ///< [out] creation flags used to create the event pool; may be 0 or a
+                                                        ///< valid combination of ::ze_event_pool_flag_t
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventPoolGetFlags(";
+        oss << "hEventPool=";
+        oss << loader::to_string(hEventPool);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventGetCounterBasedFlags(
         ze_result_t result,
@@ -3435,29 +5482,44 @@ namespace validation_layer
         ze_event_counter_based_flags_t* pFlags          ///< [out] flags used during creation of a counter based event; may be 0 or
                                                         ///< a valid combination of ::ze_event_counter_based_flag_t
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventGetCounterBasedFlags(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_event_counter_based_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventGetCounterBasedFlags(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_event_counter_based_flags_t* pFlags          ///< [out] flags used during creation of a counter based event; may be 0 or
+                                                        ///< a valid combination of ::ze_event_counter_based_flag_t
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventGetCounterBasedFlags(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFenceCreate(
         ze_result_t result,
@@ -3465,52 +5527,80 @@ namespace validation_layer
         const ze_fence_desc_t* desc,                    ///< [in] pointer to fence descriptor
         ze_fence_handle_t* phFence                      ///< [out] pointer to handle of fence object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFenceCreate(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phFence=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phFence != nullptr) {
             oss << loader::to_string(*phFence);
         } else {
-            oss << loader::to_string(phFence);
+            oss << loader::to_string(static_cast<const void*>(phFence));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFenceCreate(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of command queue
+        const ze_fence_desc_t* desc,                    ///< [in] pointer to fence descriptor
+        ze_fence_handle_t* phFence                      ///< [out] pointer to handle of fence object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFenceCreate(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phFence=";
+        oss << loader::to_string(static_cast<const void*>(phFence));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFenceDestroy(
         ze_result_t result,
         ze_fence_handle_t hFence                        ///< [in][release] handle of fence object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFenceDestroy(";
-        
-        
         oss << "hFence=";
         oss << loader::to_string(hFence);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFenceDestroy(
+        ze_fence_handle_t hFence                        ///< [in][release] handle of fence object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFenceDestroy(";
+        oss << "hFence=";
+        oss << loader::to_string(hFence);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFenceHostSynchronize(
         ze_result_t result,
@@ -3523,18 +5613,16 @@ namespace validation_layer
                                                         ///< Due to external dependencies, timeout may be rounded to the closest
                                                         ///< value allowed by the accuracy of those dependencies.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFenceHostSynchronize(";
-        
-        
         oss << "hFence=";
         oss << loader::to_string(hFence);
-        
         oss << ", ";
         oss << "timeout=";
         oss << loader::to_string(timeout);
@@ -3542,43 +5630,89 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFenceHostSynchronize(
+        ze_fence_handle_t hFence,                       ///< [in] handle of the fence
+        uint64_t timeout                                ///< [in] if non-zero, then indicates the maximum time (in nanoseconds) to
+                                                        ///< yield before returning ::ZE_RESULT_SUCCESS or ::ZE_RESULT_NOT_READY;
+                                                        ///< if zero, then operates exactly like ::zeFenceQueryStatus;
+                                                        ///< if `UINT64_MAX`, then function will not return until complete or
+                                                        ///< device is lost.
+                                                        ///< Due to external dependencies, timeout may be rounded to the closest
+                                                        ///< value allowed by the accuracy of those dependencies.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFenceHostSynchronize(";
+        oss << "hFence=";
+        oss << loader::to_string(hFence);
+        oss << ", timeout=";
+        oss << loader::to_string(timeout);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFenceQueryStatus(
         ze_result_t result,
         ze_fence_handle_t hFence                        ///< [in] handle of the fence
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFenceQueryStatus(";
-        
-        
         oss << "hFence=";
         oss << loader::to_string(hFence);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFenceQueryStatus(
+        ze_fence_handle_t hFence                        ///< [in] handle of the fence
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFenceQueryStatus(";
+        oss << "hFence=";
+        oss << loader::to_string(hFence);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFenceReset(
         ze_result_t result,
         ze_fence_handle_t hFence                        ///< [in] handle of the fence
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFenceReset(";
-        
-        
         oss << "hFence=";
         oss << loader::to_string(hFence);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFenceReset(
+        ze_fence_handle_t hFence                        ///< [in] handle of the fence
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFenceReset(";
+        oss << "hFence=";
+        oss << loader::to_string(hFence);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageGetProperties(
         ze_result_t result,
@@ -3586,33 +5720,49 @@ namespace validation_layer
         const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
         ze_image_properties_t* pImageProperties         ///< [out] pointer to image properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageGetProperties(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "pImageProperties=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pImageProperties != nullptr) {
             oss << loader::to_string(*pImageProperties);
         } else {
-            oss << loader::to_string(pImageProperties);
+            oss << loader::to_string(static_cast<const void*>(pImageProperties));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageGetProperties(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
+        ze_image_properties_t* pImageProperties         ///< [out] pointer to image properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageGetProperties(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", pImageProperties=";
+        oss << loader::to_string(static_cast<const void*>(pImageProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageCreate(
         ze_result_t result,
@@ -3621,56 +5771,86 @@ namespace validation_layer
         const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
         ze_image_handle_t* phImage                      ///< [out] pointer to handle of image object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phImage=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phImage != nullptr) {
             oss << loader::to_string(*phImage);
         } else {
-            oss << loader::to_string(phImage);
+            oss << loader::to_string(static_cast<const void*>(phImage));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
+        ze_image_handle_t* phImage                      ///< [out] pointer to handle of image object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phImage=";
+        oss << loader::to_string(static_cast<const void*>(phImage));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageDestroy(
         ze_result_t result,
         ze_image_handle_t hImage                        ///< [in][release] handle of image object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageDestroy(";
-        
-        
         oss << "hImage=";
         oss << loader::to_string(hImage);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageDestroy(
+        ze_image_handle_t hImage                        ///< [in][release] handle of image object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageDestroy(";
+        oss << "hImage=";
+        oss << loader::to_string(hImage);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemAllocShared(
         ze_result_t result,
@@ -3684,49 +5864,75 @@ namespace validation_layer
         ze_device_handle_t hDevice,                     ///< [in][optional] device handle to associate with
         void** pptr                                     ///< [out] pointer to shared allocation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemAllocShared(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "device_desc=";
         oss << loader::to_string(device_desc);
-        
         oss << ", ";
         oss << "host_desc=";
         oss << loader::to_string(host_desc);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "alignment=";
         oss << loader::to_string(alignment);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pptr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
             oss << loader::to_string(*pptr);
         } else {
-            oss << loader::to_string(pptr);
+            oss << loader::to_string(static_cast<const void*>(pptr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemAllocShared(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const ze_device_mem_alloc_desc_t* device_desc,  ///< [in] pointer to device memory allocation descriptor
+        const ze_host_mem_alloc_desc_t* host_desc,      ///< [in] pointer to host memory allocation descriptor
+        size_t size,                                    ///< [in] size in bytes to allocate; must be less than or equal to the
+                                                        ///< `maxMemAllocSize` member of ::ze_device_properties_t
+        size_t alignment,                               ///< [in] minimum alignment in bytes for the allocation; must be a power of
+                                                        ///< two
+        ze_device_handle_t hDevice,                     ///< [in][optional] device handle to associate with
+        void** pptr                                     ///< [out] pointer to shared allocation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemAllocShared(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", device_desc=";
+        oss << loader::to_string(device_desc);
+        oss << ", host_desc=";
+        oss << loader::to_string(host_desc);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", alignment=";
+        oss << loader::to_string(alignment);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemAllocDevice(
         ze_result_t result,
@@ -3739,45 +5945,69 @@ namespace validation_layer
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         void** pptr                                     ///< [out] pointer to device allocation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemAllocDevice(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "device_desc=";
         oss << loader::to_string(device_desc);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "alignment=";
         oss << loader::to_string(alignment);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pptr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
             oss << loader::to_string(*pptr);
         } else {
-            oss << loader::to_string(pptr);
+            oss << loader::to_string(static_cast<const void*>(pptr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemAllocDevice(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const ze_device_mem_alloc_desc_t* device_desc,  ///< [in] pointer to device memory allocation descriptor
+        size_t size,                                    ///< [in] size in bytes to allocate; must be less than or equal to the
+                                                        ///< `maxMemAllocSize` member of ::ze_device_properties_t
+        size_t alignment,                               ///< [in] minimum alignment in bytes for the allocation; must be a power of
+                                                        ///< two
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        void** pptr                                     ///< [out] pointer to device allocation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemAllocDevice(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", device_desc=";
+        oss << loader::to_string(device_desc);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", alignment=";
+        oss << loader::to_string(alignment);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemAllocHost(
         ze_result_t result,
@@ -3789,65 +6019,101 @@ namespace validation_layer
                                                         ///< two
         void** pptr                                     ///< [out] pointer to host allocation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemAllocHost(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "host_desc=";
         oss << loader::to_string(host_desc);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "alignment=";
         oss << loader::to_string(alignment);
-        
         oss << ", ";
         oss << "pptr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
             oss << loader::to_string(*pptr);
         } else {
-            oss << loader::to_string(pptr);
+            oss << loader::to_string(static_cast<const void*>(pptr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemAllocHost(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const ze_host_mem_alloc_desc_t* host_desc,      ///< [in] pointer to host memory allocation descriptor
+        size_t size,                                    ///< [in] size in bytes to allocate; must be less than or equal to the
+                                                        ///< `maxMemAllocSize` member of ::ze_device_properties_t
+        size_t alignment,                               ///< [in] minimum alignment in bytes for the allocation; must be a power of
+                                                        ///< two
+        void** pptr                                     ///< [out] pointer to host allocation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemAllocHost(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", host_desc=";
+        oss << loader::to_string(host_desc);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", alignment=";
+        oss << loader::to_string(alignment);
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemFree(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         void* ptr                                       ///< [in][release] pointer to memory to free
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemFree(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemFree(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        void* ptr                                       ///< [in][release] pointer to memory to free
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemFree(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetAllocProperties(
         ze_result_t result,
@@ -3856,37 +6122,59 @@ namespace validation_layer
         ze_memory_allocation_properties_t* pMemAllocProperties, ///< [in,out] query result for memory allocation properties
         ze_device_handle_t* phDevice                    ///< [out][optional] device associated with this allocation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetAllocProperties(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pMemAllocProperties=";
-        oss << loader::to_string(pMemAllocProperties);
-        
+        if (result == ZE_RESULT_SUCCESS && pMemAllocProperties != nullptr) {
+            oss << loader::to_string(pMemAllocProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMemAllocProperties));
+        }
         oss << ", ";
         oss << "phDevice=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phDevice != nullptr) {
             oss << loader::to_string(*phDevice);
         } else {
-            oss << loader::to_string(phDevice);
+            oss << loader::to_string(static_cast<const void*>(phDevice));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetAllocProperties(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] memory pointer to query
+        ze_memory_allocation_properties_t* pMemAllocProperties, ///< [in,out] query result for memory allocation properties
+        ze_device_handle_t* phDevice                    ///< [out][optional] device associated with this allocation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetAllocProperties(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pMemAllocProperties=";
+        oss << inputStructHeaderToString(pMemAllocProperties, 0);
+        oss << ", phDevice=";
+        oss << loader::to_string(static_cast<const void*>(phDevice));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetAddressRange(
         ze_result_t result,
@@ -3895,32 +6183,62 @@ namespace validation_layer
         void** pBase,                                   ///< [in,out][optional] base address of the allocation
         size_t* pSize                                   ///< [in,out][optional] size of the allocation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetAddressRange(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pBase=";
-        oss << loader::to_string(pBase);
-        
+        if (result == ZE_RESULT_SUCCESS && pBase != nullptr) {
+            oss << loader::to_string(pBase);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pBase));
+        }
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetAddressRange(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] memory pointer to query
+        void** pBase,                                   ///< [in,out][optional] base address of the allocation
+        size_t* pSize                                   ///< [in,out][optional] size of the allocation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetAddressRange(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pBase=";
+        oss << loader::to_string(static_cast<const void*>(pBase));
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetIpcHandle(
         ze_result_t result,
@@ -3928,33 +6246,49 @@ namespace validation_layer
         const void* ptr,                                ///< [in] pointer to the device memory allocation
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pIpcHandle=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIpcHandle != nullptr) {
             oss << loader::to_string(*pIpcHandle);
         } else {
-            oss << loader::to_string(pIpcHandle);
+            oss << loader::to_string(static_cast<const void*>(pIpcHandle));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to the device memory allocation
+        ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pIpcHandle=";
+        oss << loader::to_string(static_cast<const void*>(pIpcHandle));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetIpcHandleFromFileDescriptorExp(
         ze_result_t result,
@@ -3962,33 +6296,49 @@ namespace validation_layer
         uint64_t handle,                                ///< [in] file descriptor
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetIpcHandleFromFileDescriptorExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "handle=";
         oss << loader::to_string(handle);
-        
         oss << ", ";
         oss << "pIpcHandle=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIpcHandle != nullptr) {
             oss << loader::to_string(*pIpcHandle);
         } else {
-            oss << loader::to_string(pIpcHandle);
+            oss << loader::to_string(static_cast<const void*>(pIpcHandle));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetIpcHandleFromFileDescriptorExp(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        uint64_t handle,                                ///< [in] file descriptor
+        ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetIpcHandleFromFileDescriptorExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", handle=";
+        oss << loader::to_string(handle);
+        oss << ", pIpcHandle=";
+        oss << loader::to_string(static_cast<const void*>(pIpcHandle));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetFileDescriptorFromIpcHandleExp(
         ze_result_t result,
@@ -3996,57 +6346,87 @@ namespace validation_layer
         ze_ipc_mem_handle_t ipcHandle,                  ///< [in] IPC memory handle
         uint64_t* pHandle                               ///< [out] Returned file descriptor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetFileDescriptorFromIpcHandleExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ipcHandle=";
         oss << loader::to_string(ipcHandle);
-        
         oss << ", ";
         oss << "pHandle=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pHandle != nullptr) {
             oss << loader::to_string(*pHandle);
         } else {
-            oss << loader::to_string(pHandle);
+            oss << loader::to_string(static_cast<const void*>(pHandle));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetFileDescriptorFromIpcHandleExp(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_ipc_mem_handle_t ipcHandle,                  ///< [in] IPC memory handle
+        uint64_t* pHandle                               ///< [out] Returned file descriptor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetFileDescriptorFromIpcHandleExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ipcHandle=";
+        oss << loader::to_string(ipcHandle);
+        oss << ", pHandle=";
+        oss << loader::to_string(static_cast<const void*>(pHandle));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemPutIpcHandle(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         ze_ipc_mem_handle_t handle                      ///< [in] IPC memory handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemPutIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "handle=";
         oss << loader::to_string(handle);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemPutIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_ipc_mem_handle_t handle                      ///< [in] IPC memory handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemPutIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", handle=";
+        oss << loader::to_string(handle);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemOpenIpcHandle(
         ze_result_t result,
@@ -4057,65 +6437,100 @@ namespace validation_layer
                                                         ///< must be 0 (default) or a valid combination of ::ze_ipc_memory_flag_t.
         void** pptr                                     ///< [out] pointer to device allocation in this process
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemOpenIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "handle=";
         oss << loader::to_string(handle);
-        
         oss << ", ";
         oss << "flags=";
-        oss << loader::to_string(flags);
-        
+        oss << loader::ze_ipc_memory_flags_to_string(flags);
         oss << ", ";
         oss << "pptr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
             oss << loader::to_string(*pptr);
         } else {
-            oss << loader::to_string(pptr);
+            oss << loader::to_string(static_cast<const void*>(pptr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemOpenIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device to associate with the IPC memory handle
+        ze_ipc_mem_handle_t handle,                     ///< [in] IPC memory handle
+        ze_ipc_memory_flags_t flags,                    ///< [in] flags controlling the operation.
+                                                        ///< must be 0 (default) or a valid combination of ::ze_ipc_memory_flag_t.
+        void** pptr                                     ///< [out] pointer to device allocation in this process
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemOpenIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", handle=";
+        oss << loader::to_string(handle);
+        oss << ", flags=";
+        oss << loader::ze_ipc_memory_flags_to_string(flags);
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemCloseIpcHandle(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         const void* ptr                                 ///< [in][release] pointer to device allocation in this process
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemCloseIpcHandle(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemCloseIpcHandle(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr                                 ///< [in][release] pointer to device allocation in this process
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemCloseIpcHandle(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemSetAtomicAccessAttributeExp(
         ze_result_t result,
@@ -4126,36 +6541,57 @@ namespace validation_layer
         ze_memory_atomic_attr_exp_flags_t attr          ///< [in] Atomic access attributes to set for the specified range.
                                                         ///< Must be 0 (default) or a valid combination of ::ze_memory_atomic_attr_exp_flag_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemSetAtomicAccessAttributeExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "attr=";
-        oss << loader::to_string(attr);
+        oss << loader::ze_memory_atomic_attr_exp_flags_to_string(attr);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemSetAtomicAccessAttributeExp(
+        ze_context_handle_t hContext,                   ///< [in] handle of context
+        ze_device_handle_t hDevice,                     ///< [in] device associated with the memory advice
+        const void* ptr,                                ///< [in] Pointer to the start of the memory range
+        size_t size,                                    ///< [in] Size in bytes of the memory range
+        ze_memory_atomic_attr_exp_flags_t attr          ///< [in] Atomic access attributes to set for the specified range.
+                                                        ///< Must be 0 (default) or a valid combination of ::ze_memory_atomic_attr_exp_flag_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemSetAtomicAccessAttributeExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", attr=";
+        oss << loader::ze_memory_atomic_attr_exp_flags_to_string(attr);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetAtomicAccessAttributeExp(
         ze_result_t result,
@@ -4165,41 +6601,61 @@ namespace validation_layer
         size_t size,                                    ///< [in] Size in bytes of the memory range
         ze_memory_atomic_attr_exp_flags_t* pAttr        ///< [out] Atomic access attributes for the specified range
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetAtomicAccessAttributeExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "pAttr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pAttr != nullptr) {
-            oss << loader::to_string(*pAttr);
+            oss << loader::ze_memory_atomic_attr_exp_flags_to_string(*pAttr);
         } else {
-            oss << loader::to_string(pAttr);
+            oss << loader::to_string(static_cast<const void*>(pAttr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetAtomicAccessAttributeExp(
+        ze_context_handle_t hContext,                   ///< [in] handle of context
+        ze_device_handle_t hDevice,                     ///< [in] device associated with the memory advice
+        const void* ptr,                                ///< [in] Pointer to the start of the memory range
+        size_t size,                                    ///< [in] Size in bytes of the memory range
+        ze_memory_atomic_attr_exp_flags_t* pAttr        ///< [out] Atomic access attributes for the specified range
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetAtomicAccessAttributeExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", pAttr=";
+        oss << loader::to_string(static_cast<const void*>(pAttr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleCreate(
         ze_result_t result,
@@ -4209,65 +6665,97 @@ namespace validation_layer
         ze_module_handle_t* phModule,                   ///< [out] pointer to handle of module object created
         ze_module_build_log_handle_t* phBuildLog        ///< [out][optional] pointer to handle of module's build log.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phModule=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phModule != nullptr) {
             oss << loader::to_string(*phModule);
         } else {
-            oss << loader::to_string(phModule);
+            oss << loader::to_string(static_cast<const void*>(phModule));
         }
-        
         oss << ", ";
         oss << "phBuildLog=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phBuildLog != nullptr) {
             oss << loader::to_string(*phBuildLog);
         } else {
-            oss << loader::to_string(phBuildLog);
+            oss << loader::to_string(static_cast<const void*>(phBuildLog));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor
+        ze_module_handle_t* phModule,                   ///< [out] pointer to handle of module object created
+        ze_module_build_log_handle_t* phBuildLog        ///< [out][optional] pointer to handle of module's build log.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phModule=";
+        oss << loader::to_string(static_cast<const void*>(phModule));
+        oss << ", phBuildLog=";
+        oss << loader::to_string(static_cast<const void*>(phBuildLog));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleDestroy(
         ze_result_t result,
         ze_module_handle_t hModule                      ///< [in][release] handle of the module
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleDestroy(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleDestroy(
+        ze_module_handle_t hModule                      ///< [in][release] handle of the module
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleDestroy(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleDynamicLink(
         ze_result_t result,
@@ -4276,52 +6764,81 @@ namespace validation_layer
                                                         ///< dynamically link together.
         ze_module_build_log_handle_t* phLinkLog         ///< [out][optional] pointer to handle of dynamic link log.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleDynamicLink(";
-        
-        
         oss << "numModules=";
         oss << loader::to_string(numModules);
-        
         oss << ", ";
         oss << "phModules=";
         oss << loader::to_string(phModules);
-        
         oss << ", ";
         oss << "phLinkLog=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phLinkLog != nullptr) {
             oss << loader::to_string(*phLinkLog);
         } else {
-            oss << loader::to_string(phLinkLog);
+            oss << loader::to_string(static_cast<const void*>(phLinkLog));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleDynamicLink(
+        uint32_t numModules,                            ///< [in] number of modules to be linked pointed to by phModules.
+        ze_module_handle_t* phModules,                  ///< [in][range(0, numModules)] pointer to an array of modules to
+                                                        ///< dynamically link together.
+        ze_module_build_log_handle_t* phLinkLog         ///< [out][optional] pointer to handle of dynamic link log.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleDynamicLink(";
+        oss << "numModules=";
+        oss << loader::to_string(numModules);
+        oss << ", phModules=";
+        oss << arrayToString(phModules, static_cast<size_t>(numModules));
+        oss << ", phLinkLog=";
+        oss << loader::to_string(static_cast<const void*>(phLinkLog));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleBuildLogDestroy(
         ze_result_t result,
         ze_module_build_log_handle_t hModuleBuildLog    ///< [in][release] handle of the module build log object.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleBuildLogDestroy(";
-        
-        
         oss << "hModuleBuildLog=";
         oss << loader::to_string(hModuleBuildLog);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleBuildLogDestroy(
+        ze_module_build_log_handle_t hModuleBuildLog    ///< [in][release] handle of the module build log object.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleBuildLogDestroy(";
+        oss << "hModuleBuildLog=";
+        oss << loader::to_string(hModuleBuildLog);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleBuildLogGetString(
         ze_result_t result,
@@ -4329,28 +6846,56 @@ namespace validation_layer
         size_t* pSize,                                  ///< [in,out] size of build log string.
         char* pBuildLog                                 ///< [in,out][optional] pointer to null-terminated string of the log.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleBuildLogGetString(";
-        
-        
         oss << "hModuleBuildLog=";
         oss << loader::to_string(hModuleBuildLog);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pBuildLog=";
-        oss << loader::to_string(pBuildLog);
+        if (result == ZE_RESULT_SUCCESS && pBuildLog != nullptr) {
+            oss << loader::to_string(pBuildLog);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pBuildLog));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleBuildLogGetString(
+        ze_module_build_log_handle_t hModuleBuildLog,   ///< [in] handle of the module build log object.
+        size_t* pSize,                                  ///< [in,out] size of build log string.
+        char* pBuildLog                                 ///< [in,out][optional] pointer to null-terminated string of the log.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleBuildLogGetString(";
+        oss << "hModuleBuildLog=";
+        oss << loader::to_string(hModuleBuildLog);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pBuildLog=";
+        oss << loader::to_string(static_cast<const void*>(pBuildLog));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetNativeBinary(
         ze_result_t result,
@@ -4358,28 +6903,56 @@ namespace validation_layer
         size_t* pSize,                                  ///< [in,out] size of native binary in bytes.
         uint8_t* pModuleNativeBinary                    ///< [in,out][optional] byte pointer to native binary
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetNativeBinary(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pModuleNativeBinary=";
-        oss << loader::to_string(pModuleNativeBinary);
+        if (result == ZE_RESULT_SUCCESS && pModuleNativeBinary != nullptr) {
+            oss << loader::to_string(pModuleNativeBinary);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pModuleNativeBinary));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetNativeBinary(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        size_t* pSize,                                  ///< [in,out] size of native binary in bytes.
+        uint8_t* pModuleNativeBinary                    ///< [in,out][optional] byte pointer to native binary
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetNativeBinary(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pModuleNativeBinary=";
+        oss << loader::to_string(static_cast<const void*>(pModuleNativeBinary));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetGlobalPointer(
         ze_result_t result,
@@ -4388,32 +6961,62 @@ namespace validation_layer
         size_t* pSize,                                  ///< [in,out][optional] size of global variable
         void** pptr                                     ///< [in,out][optional] device visible pointer
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetGlobalPointer(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "pGlobalName=";
         oss << loader::to_string(pGlobalName);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pptr=";
-        oss << loader::to_string(pptr);
+        if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
+            oss << loader::to_string(pptr);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pptr));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetGlobalPointer(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        const char* pGlobalName,                        ///< [in] name of global variable in module
+        size_t* pSize,                                  ///< [in,out][optional] size of global variable
+        void** pptr                                     ///< [in,out][optional] device visible pointer
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetGlobalPointer(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", pGlobalName=";
+        oss << loader::to_string(pGlobalName);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetKernelNames(
         ze_result_t result,
@@ -4426,82 +7029,150 @@ namespace validation_layer
         const char** pNames                             ///< [in,out][optional][range(0, *pCount)] array of names of functions.
                                                         ///< if count is less than the number of names available, then driver shall
                                                         ///< only retrieve that number of names.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetKernelNames(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pNames=";
-        oss << loader::to_string(pNames);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pNames != nullptr && pCount != nullptr) {
+            oss << arrayToString(pNames, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pNames));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetKernelNames(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of names.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of names available.
+                                                        ///< if count is greater than the number of names available, then the
+                                                        ///< driver shall update the value with the correct number of names available.
+        const char** pNames                             ///< [in,out][optional][range(0, *pCount)] array of names of functions.
+                                                        ///< if count is less than the number of names available, then driver shall
+                                                        ///< only retrieve that number of names.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetKernelNames(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pNames=";
+        oss << loader::to_string(static_cast<const void*>(pNames));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetProperties(
         ze_result_t result,
         ze_module_handle_t hModule,                     ///< [in] handle of the module
         ze_module_properties_t* pModuleProperties       ///< [in,out] query result for module properties.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetProperties(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "pModuleProperties=";
-        oss << loader::to_string(pModuleProperties);
+        if (result == ZE_RESULT_SUCCESS && pModuleProperties != nullptr) {
+            oss << loader::to_string(pModuleProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pModuleProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetProperties(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        ze_module_properties_t* pModuleProperties       ///< [in,out] query result for module properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetProperties(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", pModuleProperties=";
+        oss << inputStructHeaderToString(pModuleProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetDeviceHandle(
         ze_result_t result,
         ze_module_handle_t hModule,                     ///< [in] handle of the module
         ze_device_handle_t* phDevice                    ///< [out] handle of the device the module was created for
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetDeviceHandle(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "phDevice=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phDevice != nullptr) {
             oss << loader::to_string(*phDevice);
         } else {
-            oss << loader::to_string(phDevice);
+            oss << loader::to_string(static_cast<const void*>(phDevice));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetDeviceHandle(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        ze_device_handle_t* phDevice                    ///< [out] handle of the device the module was created for
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetDeviceHandle(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", phDevice=";
+        oss << loader::to_string(static_cast<const void*>(phDevice));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleCheckCompatibility(
         ze_result_t result,
@@ -4510,32 +7181,54 @@ namespace validation_layer
         const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
         ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleCheckCompatibility(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "pCompatibilityProperties=";
-        oss << loader::to_string(pCompatibilityProperties);
+        if (result == ZE_RESULT_SUCCESS && pCompatibilityProperties != nullptr) {
+            oss << loader::to_string(pCompatibilityProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCompatibilityProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleCheckCompatibility(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_module_desc_t* desc,                   ///< [in] pointer to module descriptor, as passed to ::zeModuleCreate
+        ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleCheckCompatibility(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", pCompatibilityProperties=";
+        oss << inputStructHeaderToString(pCompatibilityProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelCreate(
         ze_result_t result,
@@ -4543,52 +7236,80 @@ namespace validation_layer
         const ze_kernel_desc_t* desc,                   ///< [in] pointer to kernel descriptor
         ze_kernel_handle_t* phKernel                    ///< [out] handle of the Function object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelCreate(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phKernel=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phKernel != nullptr) {
             oss << loader::to_string(*phKernel);
         } else {
-            oss << loader::to_string(phKernel);
+            oss << loader::to_string(static_cast<const void*>(phKernel));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelCreate(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        const ze_kernel_desc_t* desc,                   ///< [in] pointer to kernel descriptor
+        ze_kernel_handle_t* phKernel                    ///< [out] handle of the Function object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelCreate(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phKernel=";
+        oss << loader::to_string(static_cast<const void*>(phKernel));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelDestroy(
         ze_result_t result,
         ze_kernel_handle_t hKernel                      ///< [in][release] handle of the kernel object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelDestroy(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelDestroy(
+        ze_kernel_handle_t hKernel                      ///< [in][release] handle of the kernel object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelDestroy(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleGetFunctionPointer(
         ze_result_t result,
@@ -4596,33 +7317,49 @@ namespace validation_layer
         const char* pFunctionName,                      ///< [in] Name of function to retrieve function pointer for.
         void** pfnFunction                              ///< [out] pointer to function.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleGetFunctionPointer(";
-        
-        
         oss << "hModule=";
         oss << loader::to_string(hModule);
-        
         oss << ", ";
         oss << "pFunctionName=";
         oss << loader::to_string(pFunctionName);
-        
         oss << ", ";
         oss << "pfnFunction=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pfnFunction != nullptr) {
             oss << loader::to_string(*pfnFunction);
         } else {
-            oss << loader::to_string(pfnFunction);
+            oss << loader::to_string(static_cast<const void*>(pfnFunction));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleGetFunctionPointer(
+        ze_module_handle_t hModule,                     ///< [in] handle of the module
+        const char* pFunctionName,                      ///< [in] Name of function to retrieve function pointer for.
+        void** pfnFunction                              ///< [out] pointer to function.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleGetFunctionPointer(";
+        oss << "hModule=";
+        oss << loader::to_string(hModule);
+        oss << ", pFunctionName=";
+        oss << loader::to_string(pFunctionName);
+        oss << ", pfnFunction=";
+        oss << loader::to_string(static_cast<const void*>(pfnFunction));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSetGroupSize(
         ze_result_t result,
@@ -4631,32 +7368,50 @@ namespace validation_layer
         uint32_t groupSizeY,                            ///< [in] group size for Y dimension to use for this kernel
         uint32_t groupSizeZ                             ///< [in] group size for Z dimension to use for this kernel
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSetGroupSize(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "groupSizeX=";
         oss << loader::to_string(groupSizeX);
-        
         oss << ", ";
         oss << "groupSizeY=";
         oss << loader::to_string(groupSizeY);
-        
         oss << ", ";
         oss << "groupSizeZ=";
         oss << loader::to_string(groupSizeZ);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSetGroupSize(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t groupSizeX,                            ///< [in] group size for X dimension to use for this kernel
+        uint32_t groupSizeY,                            ///< [in] group size for Y dimension to use for this kernel
+        uint32_t groupSizeZ                             ///< [in] group size for Z dimension to use for this kernel
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSetGroupSize(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", groupSizeX=";
+        oss << loader::to_string(groupSizeX);
+        oss << ", groupSizeY=";
+        oss << loader::to_string(groupSizeY);
+        oss << ", groupSizeZ=";
+        oss << loader::to_string(groupSizeZ);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSuggestGroupSize(
         ze_result_t result,
@@ -4668,88 +7423,126 @@ namespace validation_layer
         uint32_t* groupSizeY,                           ///< [out] recommended size of group for Y dimension
         uint32_t* groupSizeZ                            ///< [out] recommended size of group for Z dimension
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSuggestGroupSize(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "globalSizeX=";
         oss << loader::to_string(globalSizeX);
-        
         oss << ", ";
         oss << "globalSizeY=";
         oss << loader::to_string(globalSizeY);
-        
         oss << ", ";
         oss << "globalSizeZ=";
         oss << loader::to_string(globalSizeZ);
-        
         oss << ", ";
         oss << "groupSizeX=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && groupSizeX != nullptr) {
             oss << loader::to_string(*groupSizeX);
         } else {
-            oss << loader::to_string(groupSizeX);
+            oss << loader::to_string(static_cast<const void*>(groupSizeX));
         }
-        
         oss << ", ";
         oss << "groupSizeY=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && groupSizeY != nullptr) {
             oss << loader::to_string(*groupSizeY);
         } else {
-            oss << loader::to_string(groupSizeY);
+            oss << loader::to_string(static_cast<const void*>(groupSizeY));
         }
-        
         oss << ", ";
         oss << "groupSizeZ=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && groupSizeZ != nullptr) {
             oss << loader::to_string(*groupSizeZ);
         } else {
-            oss << loader::to_string(groupSizeZ);
+            oss << loader::to_string(static_cast<const void*>(groupSizeZ));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSuggestGroupSize(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t globalSizeX,                           ///< [in] global width for X dimension
+        uint32_t globalSizeY,                           ///< [in] global width for Y dimension
+        uint32_t globalSizeZ,                           ///< [in] global width for Z dimension
+        uint32_t* groupSizeX,                           ///< [out] recommended size of group for X dimension
+        uint32_t* groupSizeY,                           ///< [out] recommended size of group for Y dimension
+        uint32_t* groupSizeZ                            ///< [out] recommended size of group for Z dimension
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSuggestGroupSize(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", globalSizeX=";
+        oss << loader::to_string(globalSizeX);
+        oss << ", globalSizeY=";
+        oss << loader::to_string(globalSizeY);
+        oss << ", globalSizeZ=";
+        oss << loader::to_string(globalSizeZ);
+        oss << ", groupSizeX=";
+        oss << loader::to_string(static_cast<const void*>(groupSizeX));
+        oss << ", groupSizeY=";
+        oss << loader::to_string(static_cast<const void*>(groupSizeY));
+        oss << ", groupSizeZ=";
+        oss << loader::to_string(static_cast<const void*>(groupSizeZ));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSuggestMaxCooperativeGroupCount(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
         uint32_t* totalGroupCount                       ///< [out] recommended total group count.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSuggestMaxCooperativeGroupCount(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "totalGroupCount=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && totalGroupCount != nullptr) {
             oss << loader::to_string(*totalGroupCount);
         } else {
-            oss << loader::to_string(totalGroupCount);
+            oss << loader::to_string(static_cast<const void*>(totalGroupCount));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSuggestMaxCooperativeGroupCount(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t* totalGroupCount                       ///< [out] recommended total group count.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSuggestMaxCooperativeGroupCount(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", totalGroupCount=";
+        oss << loader::to_string(static_cast<const void*>(totalGroupCount));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSetArgumentValue(
         ze_result_t result,
@@ -4759,26 +7552,22 @@ namespace validation_layer
         const void* pArgValue                           ///< [in][optional] argument value represented as matching arg type. If
                                                         ///< null then argument value is considered null.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSetArgumentValue(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "argIndex=";
         oss << loader::to_string(argIndex);
-        
         oss << ", ";
         oss << "argSize=";
         oss << loader::to_string(argSize);
-        
         oss << ", ";
         oss << "pArgValue=";
         oss << loader::to_string(pArgValue);
@@ -4786,58 +7575,109 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSetArgumentValue(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t argIndex,                              ///< [in] argument index in range [0, num args - 1]
+        size_t argSize,                                 ///< [in] size of argument type
+        const void* pArgValue                           ///< [in][optional] argument value represented as matching arg type. If
+                                                        ///< null then argument value is considered null.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSetArgumentValue(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", argIndex=";
+        oss << loader::to_string(argIndex);
+        oss << ", argSize=";
+        oss << loader::to_string(argSize);
+        oss << ", pArgValue=";
+        oss << loader::to_string(static_cast<const void*>(pArgValue));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSetIndirectAccess(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
         ze_kernel_indirect_access_flags_t flags         ///< [in] kernel indirect access flags
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSetIndirectAccess(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "flags=";
-        oss << loader::to_string(flags);
+        oss << loader::ze_kernel_indirect_access_flags_to_string(flags);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSetIndirectAccess(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        ze_kernel_indirect_access_flags_t flags         ///< [in] kernel indirect access flags
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSetIndirectAccess(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", flags=";
+        oss << loader::ze_kernel_indirect_access_flags_to_string(flags);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetIndirectAccess(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
         ze_kernel_indirect_access_flags_t* pFlags       ///< [out] query result for kernel indirect access flags.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetIndirectAccess(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pFlags=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pFlags != nullptr) {
-            oss << loader::to_string(*pFlags);
+            oss << loader::ze_kernel_indirect_access_flags_to_string(*pFlags);
         } else {
-            oss << loader::to_string(pFlags);
+            oss << loader::to_string(static_cast<const void*>(pFlags));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetIndirectAccess(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        ze_kernel_indirect_access_flags_t* pFlags       ///< [out] query result for kernel indirect access flags.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetIndirectAccess(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pFlags=";
+        oss << loader::to_string(static_cast<const void*>(pFlags));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetSourceAttributes(
         ze_result_t result,
@@ -4856,28 +7696,67 @@ namespace validation_layer
                                                         ///< compatible reasons. It can be corrected in v2.0. Suggestion is to
                                                         ///< create your own char *pString and then pass to this API with &pString.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetSourceAttributes(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pString=";
-        oss << loader::to_string(pString);
+        if (result == ZE_RESULT_SUCCESS && pString != nullptr) {
+            oss << loader::to_string(pString);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pString));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetSourceAttributes(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t* pSize,                                ///< [in,out] pointer to size of string in bytes, including
+                                                        ///< null-terminating character.
+        char** pString                                  ///< [in,out][optional] pointer to application-managed character array
+                                                        ///< (string data).
+                                                        ///< If NULL, the string length of the kernel source attributes, including
+                                                        ///< a null-terminating character, is returned in pSize. Otherwise, pString
+                                                        ///< must point to valid application memory that is greater than or equal
+                                                        ///< to *pSize bytes in length, and on return the pointed-to string will
+                                                        ///< contain a space-separated list of kernel source attributes. Note: This
+                                                        ///< API was originally intended to ship with a char *pString, however this
+                                                        ///< typo was introduced. Thus the API has to stay this way for backwards
+                                                        ///< compatible reasons. It can be corrected in v2.0. Suggestion is to
+                                                        ///< create your own char *pString and then pass to this API with &pString.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetSourceAttributes(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pString=";
+        oss << loader::to_string(static_cast<const void*>(pString));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSetCacheConfig(
         ze_result_t result,
@@ -4885,48 +7764,81 @@ namespace validation_layer
         ze_cache_config_flags_t flags                   ///< [in] cache configuration.
                                                         ///< must be 0 (default configuration) or a valid combination of ::ze_cache_config_flag_t.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSetCacheConfig(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "flags=";
-        oss << loader::to_string(flags);
+        oss << loader::ze_cache_config_flags_to_string(flags);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSetCacheConfig(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        ze_cache_config_flags_t flags                   ///< [in] cache configuration.
+                                                        ///< must be 0 (default configuration) or a valid combination of ::ze_cache_config_flag_t.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSetCacheConfig(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", flags=";
+        oss << loader::ze_cache_config_flags_to_string(flags);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetProperties(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
         ze_kernel_properties_t* pKernelProperties       ///< [in,out] query result for kernel properties.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetProperties(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pKernelProperties=";
-        oss << loader::to_string(pKernelProperties);
+        if (result == ZE_RESULT_SUCCESS && pKernelProperties != nullptr) {
+            oss << loader::to_string(pKernelProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pKernelProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetProperties(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        ze_kernel_properties_t* pKernelProperties       ///< [in,out] query result for kernel properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetProperties(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pKernelProperties=";
+        oss << inputStructHeaderToString(pKernelProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetName(
         ze_result_t result,
@@ -4935,57 +7847,100 @@ namespace validation_layer
                                                         ///< bytes.
         char* pName                                     ///< [in,out][optional] char pointer to kernel name.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetName(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pName=";
-        oss << loader::to_string(pName);
+        if (result == ZE_RESULT_SUCCESS && pName != nullptr) {
+            oss << loader::to_string(pName);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pName));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetName(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        size_t* pSize,                                  ///< [in,out] size of kernel name string, including null terminator, in
+                                                        ///< bytes.
+        char* pName                                     ///< [in,out][optional] char pointer to kernel name.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetName(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pName=";
+        oss << loader::to_string(static_cast<const void*>(pName));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetModuleHandle(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel
         ze_module_handle_t* phModule                    ///< [out] handle of the module the kernel was created from
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetModuleHandle(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "phModule=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phModule != nullptr) {
             oss << loader::to_string(*phModule);
         } else {
-            oss << loader::to_string(phModule);
+            oss << loader::to_string(static_cast<const void*>(phModule));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetModuleHandle(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel
+        ze_module_handle_t* phModule                    ///< [out] handle of the module the kernel was created from
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetModuleHandle(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", phModule=";
+        oss << loader::to_string(static_cast<const void*>(phModule));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchKernel(
         ze_result_t result,
@@ -4998,40 +7953,64 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchKernel(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pLaunchFuncArgs=";
         oss << loader::to_string(pLaunchFuncArgs);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchKernel(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        const ze_group_count_t* pLaunchFuncArgs,        ///< [in] thread group launch arguments
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchKernel(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pLaunchFuncArgs=";
+        oss << loader::to_string(pLaunchFuncArgs);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchKernelWithParameters(
         ze_result_t result,
@@ -5045,44 +8024,70 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchKernelWithParameters(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pGroupCounts=";
         oss << loader::to_string(pGroupCounts);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchKernelWithParameters(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        const ze_group_count_t* pGroupCounts,           ///< [in] thread group launch arguments
+        const void * pNext,                             ///< [in][optional] additional parameters passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchKernelWithParameters(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pGroupCounts=";
+        oss << loader::to_string(pGroupCounts);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchKernelWithArguments(
         ze_result_t result,
@@ -5098,52 +8103,82 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchKernelWithArguments(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "groupCounts=";
         oss << loader::to_string(groupCounts);
-        
         oss << ", ";
         oss << "groupSizes=";
         oss << loader::to_string(groupSizes);
-        
         oss << ", ";
         oss << "pArguments=";
         oss << loader::to_string(pArguments);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchKernelWithArguments(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        const ze_group_count_t groupCounts,             ///< [in] thread group counts
+        const ze_group_size_t groupSizes,               ///< [in] thread group sizes
+        void ** pArguments,                             ///< [in]pointer to an array of pointers
+        const void * pNext,                             ///< [in][optional] additional extensions passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchKernelWithArguments(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", groupCounts=";
+        oss << loader::to_string(groupCounts);
+        oss << ", groupSizes=";
+        oss << loader::to_string(groupSizes);
+        oss << ", pArguments=";
+        oss << loader::to_string(static_cast<const void*>(pArguments));
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchCooperativeKernel(
         ze_result_t result,
@@ -5156,40 +8191,64 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchCooperativeKernel(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pLaunchFuncArgs=";
         oss << loader::to_string(pLaunchFuncArgs);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchCooperativeKernel(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        const ze_group_count_t* pLaunchFuncArgs,        ///< [in] thread group launch arguments
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchCooperativeKernel(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pLaunchFuncArgs=";
+        oss << loader::to_string(pLaunchFuncArgs);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchKernelIndirect(
         ze_result_t result,
@@ -5203,40 +8262,65 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchKernelIndirect(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pLaunchArgumentsBuffer=";
-        oss << loader::to_string(pLaunchArgumentsBuffer);
-        
+        oss << loader::to_string(static_cast<const void*>(pLaunchArgumentsBuffer));
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchKernelIndirect(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        const ze_group_count_t* pLaunchArgumentsBuffer, ///< [in] pointer to device buffer that will contain thread group launch
+                                                        ///< arguments
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchKernelIndirect(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pLaunchArgumentsBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pLaunchArgumentsBuffer));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendLaunchMultipleKernelsIndirect(
         ze_result_t result,
@@ -5254,48 +8338,79 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendLaunchMultipleKernelsIndirect(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numKernels=";
         oss << loader::to_string(numKernels);
-        
         oss << ", ";
         oss << "phKernels=";
         oss << loader::to_string(phKernels);
-        
         oss << ", ";
         oss << "pCountBuffer=";
-        oss << loader::to_string(pCountBuffer);
-        
+        oss << loader::to_string(static_cast<const void*>(pCountBuffer));
         oss << ", ";
         oss << "pLaunchArgumentsBuffer=";
-        oss << loader::to_string(pLaunchArgumentsBuffer);
-        
+        oss << loader::to_string(static_cast<const void*>(pLaunchArgumentsBuffer));
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendLaunchMultipleKernelsIndirect(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numKernels,                            ///< [in] maximum number of kernels to launch
+        ze_kernel_handle_t* phKernels,                  ///< [in][range(0, numKernels)] handles of the kernel objects
+        const uint32_t* pCountBuffer,                   ///< [in] pointer to device memory location that will contain the actual
+                                                        ///< number of kernels to launch; value must be less than or equal to
+                                                        ///< numKernels
+        const ze_group_count_t* pLaunchArgumentsBuffer, ///< [in][range(0, numKernels)] pointer to device buffer that will contain
+                                                        ///< a contiguous array of thread group launch arguments
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendLaunchMultipleKernelsIndirect(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numKernels=";
+        oss << loader::to_string(numKernels);
+        oss << ", phKernels=";
+        oss << arrayToString(phKernels, static_cast<size_t>(numKernels));
+        oss << ", pCountBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pCountBuffer));
+        oss << ", pLaunchArgumentsBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pLaunchArgumentsBuffer));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextMakeMemoryResident(
         ze_result_t result,
@@ -5304,32 +8419,50 @@ namespace validation_layer
         void* ptr,                                      ///< [in] pointer to memory to make resident
         size_t size                                     ///< [in] size in bytes to make resident
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextMakeMemoryResident(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextMakeMemoryResident(
+        ze_context_handle_t hContext,                   ///< [in] handle of context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        void* ptr,                                      ///< [in] pointer to memory to make resident
+        size_t size                                     ///< [in] size in bytes to make resident
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextMakeMemoryResident(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextEvictMemory(
         ze_result_t result,
@@ -5338,26 +8471,22 @@ namespace validation_layer
         void* ptr,                                      ///< [in] pointer to memory to evict
         size_t size                                     ///< [in] size in bytes to evict
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextEvictMemory(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
@@ -5365,28 +8494,47 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextEvictMemory(
+        ze_context_handle_t hContext,                   ///< [in] handle of context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        void* ptr,                                      ///< [in] pointer to memory to evict
+        size_t size                                     ///< [in] size in bytes to evict
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextEvictMemory(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextMakeImageResident(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of context object
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_image_handle_t hImage                        ///< [in] handle of image to make resident
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextMakeImageResident(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hImage=";
         oss << loader::to_string(hImage);
@@ -5394,34 +8542,69 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextMakeImageResident(
+        ze_context_handle_t hContext,                   ///< [in] handle of context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_image_handle_t hImage                        ///< [in] handle of image to make resident
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextMakeImageResident(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hImage=";
+        oss << loader::to_string(hImage);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeContextEvictImage(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of context object
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_image_handle_t hImage                        ///< [in] handle of image to make evict
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeContextEvictImage(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "hImage=";
         oss << loader::to_string(hImage);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeContextEvictImage(
+        ze_context_handle_t hContext,                   ///< [in] handle of context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_image_handle_t hImage                        ///< [in] handle of image to make evict
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeContextEvictImage(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", hImage=";
+        oss << loader::to_string(hImage);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeSamplerCreate(
         ze_result_t result,
@@ -5430,56 +8613,86 @@ namespace validation_layer
         const ze_sampler_desc_t* desc,                  ///< [in] pointer to sampler descriptor
         ze_sampler_handle_t* phSampler                  ///< [out] handle of the sampler
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeSamplerCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phSampler=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phSampler != nullptr) {
             oss << loader::to_string(*phSampler);
         } else {
-            oss << loader::to_string(phSampler);
+            oss << loader::to_string(static_cast<const void*>(phSampler));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeSamplerCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_sampler_desc_t* desc,                  ///< [in] pointer to sampler descriptor
+        ze_sampler_handle_t* phSampler                  ///< [out] handle of the sampler
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeSamplerCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phSampler=";
+        oss << loader::to_string(static_cast<const void*>(phSampler));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeSamplerDestroy(
         ze_result_t result,
         ze_sampler_handle_t hSampler                    ///< [in][release] handle of the sampler
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeSamplerDestroy(";
-        
-        
         oss << "hSampler=";
         oss << loader::to_string(hSampler);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeSamplerDestroy(
+        ze_sampler_handle_t hSampler                    ///< [in][release] handle of the sampler
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeSamplerDestroy(";
+        oss << "hSampler=";
+        oss << loader::to_string(hSampler);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemReserve(
         ze_result_t result,
@@ -5489,37 +8702,56 @@ namespace validation_layer
         size_t size,                                    ///< [in] size in bytes to reserve; must be page aligned.
         void** pptr                                     ///< [out] pointer to virtual reservation.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemReserve(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "pStart=";
         oss << loader::to_string(pStart);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "pptr=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pptr != nullptr) {
             oss << loader::to_string(*pptr);
         } else {
-            oss << loader::to_string(pptr);
+            oss << loader::to_string(static_cast<const void*>(pptr));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemReserve(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* pStart,                             ///< [in][optional] pointer to start of region to reserve. If nullptr then
+                                                        ///< implementation will choose a start address.
+        size_t size,                                    ///< [in] size in bytes to reserve; must be page aligned.
+        void** pptr                                     ///< [out] pointer to virtual reservation.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemReserve(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", pStart=";
+        oss << loader::to_string(static_cast<const void*>(pStart));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", pptr=";
+        oss << loader::to_string(static_cast<const void*>(pptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemFree(
         ze_result_t result,
@@ -5527,28 +8759,44 @@ namespace validation_layer
         const void* ptr,                                ///< [in] pointer to start of region to free.
         size_t size                                     ///< [in] size in bytes to free; must be page aligned.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemFree(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemFree(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to start of region to free.
+        size_t size                                     ///< [in] size in bytes to free; must be page aligned.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemFree(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemQueryPageSize(
         ze_result_t result,
@@ -5558,37 +8806,56 @@ namespace validation_layer
         size_t* pagesize                                ///< [out] pointer to page size to use for start address and size
                                                         ///< alignments.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemQueryPageSize(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "pagesize=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pagesize != nullptr) {
             oss << loader::to_string(*pagesize);
         } else {
-            oss << loader::to_string(pagesize);
+            oss << loader::to_string(static_cast<const void*>(pagesize));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemQueryPageSize(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        size_t size,                                    ///< [in] unaligned allocation size in bytes
+        size_t* pagesize                                ///< [out] pointer to page size to use for start address and size
+                                                        ///< alignments.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemQueryPageSize(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", pagesize=";
+        oss << loader::to_string(static_cast<const void*>(pagesize));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zePhysicalMemGetProperties(
         ze_result_t result,
@@ -5596,28 +8863,48 @@ namespace validation_layer
         ze_physical_mem_handle_t hPhysicalMem,          ///< [in] handle of the physical memory object
         ze_physical_mem_properties_t* pMemProperties    ///< [in,out] pointer to physical memory properties structure.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zePhysicalMemGetProperties(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hPhysicalMem=";
         oss << loader::to_string(hPhysicalMem);
-        
         oss << ", ";
         oss << "pMemProperties=";
-        oss << loader::to_string(pMemProperties);
+        if (result == ZE_RESULT_SUCCESS && pMemProperties != nullptr) {
+            oss << loader::to_string(pMemProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMemProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zePhysicalMemGetProperties(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_physical_mem_handle_t hPhysicalMem,          ///< [in] handle of the physical memory object
+        ze_physical_mem_properties_t* pMemProperties    ///< [in,out] pointer to physical memory properties structure.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zePhysicalMemGetProperties(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hPhysicalMem=";
+        oss << loader::to_string(hPhysicalMem);
+        oss << ", pMemProperties=";
+        oss << inputStructHeaderToString(pMemProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zePhysicalMemCreate(
         ze_result_t result,
@@ -5627,61 +8914,94 @@ namespace validation_layer
         ze_physical_mem_desc_t* desc,                   ///< [in] pointer to physical memory descriptor.
         ze_physical_mem_handle_t* phPhysicalMemory      ///< [out] pointer to handle of physical memory object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zePhysicalMemCreate(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phPhysicalMemory=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phPhysicalMemory != nullptr) {
             oss << loader::to_string(*phPhysicalMemory);
         } else {
-            oss << loader::to_string(phPhysicalMemory);
+            oss << loader::to_string(static_cast<const void*>(phPhysicalMemory));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zePhysicalMemCreate(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object, can be `nullptr` if creating
+                                                        ///< physical host memory.
+        ze_physical_mem_desc_t* desc,                   ///< [in] pointer to physical memory descriptor.
+        ze_physical_mem_handle_t* phPhysicalMemory      ///< [out] pointer to handle of physical memory object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zePhysicalMemCreate(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phPhysicalMemory=";
+        oss << loader::to_string(static_cast<const void*>(phPhysicalMemory));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zePhysicalMemDestroy(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         ze_physical_mem_handle_t hPhysicalMemory        ///< [in][release] handle of physical memory object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zePhysicalMemDestroy(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hPhysicalMemory=";
         oss << loader::to_string(hPhysicalMemory);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zePhysicalMemDestroy(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_physical_mem_handle_t hPhysicalMemory        ///< [in][release] handle of physical memory object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zePhysicalMemDestroy(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hPhysicalMemory=";
+        oss << loader::to_string(hPhysicalMemory);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemMap(
         ze_result_t result,
@@ -5695,34 +9015,28 @@ namespace validation_layer
         ze_memory_access_attribute_t access             ///< [in] specifies page access attributes to apply to the virtual address
                                                         ///< range.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemMap(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "hPhysicalMemory=";
         oss << loader::to_string(hPhysicalMemory);
-        
         oss << ", ";
         oss << "offset=";
         oss << loader::to_string(offset);
-        
         oss << ", ";
         oss << "access=";
         oss << loader::to_string(access);
@@ -5730,34 +9044,81 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemMap(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to start of virtual address range to map.
+        size_t size,                                    ///< [in] size in bytes of virtual address range to map; must be page
+                                                        ///< aligned.
+        ze_physical_mem_handle_t hPhysicalMemory,       ///< [in] handle to physical memory object.
+        size_t offset,                                  ///< [in] offset into physical memory allocation object; must be page
+                                                        ///< aligned.
+        ze_memory_access_attribute_t access             ///< [in] specifies page access attributes to apply to the virtual address
+                                                        ///< range.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemMap(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", hPhysicalMemory=";
+        oss << loader::to_string(hPhysicalMemory);
+        oss << ", offset=";
+        oss << loader::to_string(offset);
+        oss << ", access=";
+        oss << loader::to_string(access);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemUnmap(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         const void* ptr,                                ///< [in] pointer to start of region to unmap.
         size_t size                                     ///< [in] size in bytes to unmap; must be page aligned.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemUnmap(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemUnmap(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to start of region to unmap.
+        size_t size                                     ///< [in] size in bytes to unmap; must be page aligned.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemUnmap(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemSetAccessAttribute(
         ze_result_t result,
@@ -5767,32 +9128,51 @@ namespace validation_layer
         ze_memory_access_attribute_t access             ///< [in] specifies page access attributes to apply to the virtual address
                                                         ///< range.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemSetAccessAttribute(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "access=";
         oss << loader::to_string(access);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemSetAccessAttribute(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to start of reserved virtual address region.
+        size_t size,                                    ///< [in] size in bytes; must be page aligned.
+        ze_memory_access_attribute_t access             ///< [in] specifies page access attributes to apply to the virtual address
+                                                        ///< range.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemSetAccessAttribute(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", access=";
+        oss << loader::to_string(access);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeVirtualMemGetAccessAttribute(
         ze_result_t result,
@@ -5803,46 +9183,67 @@ namespace validation_layer
         size_t* outSize                                 ///< [out] query result for size of virtual address range, starting at ptr,
                                                         ///< that shares same access attribute.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeVirtualMemGetAccessAttribute(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "access=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && access != nullptr) {
             oss << loader::to_string(*access);
         } else {
-            oss << loader::to_string(access);
+            oss << loader::to_string(static_cast<const void*>(access));
         }
-        
         oss << ", ";
         oss << "outSize=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && outSize != nullptr) {
             oss << loader::to_string(*outSize);
         } else {
-            oss << loader::to_string(outSize);
+            oss << loader::to_string(static_cast<const void*>(outSize));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeVirtualMemGetAccessAttribute(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to start of virtual address region for query.
+        size_t size,                                    ///< [in] size in bytes; must be page aligned.
+        ze_memory_access_attribute_t* access,           ///< [out] query result for page access attribute.
+        size_t* outSize                                 ///< [out] query result for size of virtual address range, starting at ptr,
+                                                        ///< that shares same access attribute.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeVirtualMemGetAccessAttribute(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", access=";
+        oss << loader::to_string(static_cast<const void*>(access));
+        oss << ", outSize=";
+        oss << loader::to_string(static_cast<const void*>(outSize));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSetGlobalOffsetExp(
         ze_result_t result,
@@ -5851,32 +9252,50 @@ namespace validation_layer
         uint32_t offsetY,                               ///< [in] global offset for Y dimension to use for this kernel
         uint32_t offsetZ                                ///< [in] global offset for Z dimension to use for this kernel
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSetGlobalOffsetExp(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "offsetX=";
         oss << loader::to_string(offsetX);
-        
         oss << ", ";
         oss << "offsetY=";
         oss << loader::to_string(offsetY);
-        
         oss << ", ";
         oss << "offsetZ=";
         oss << loader::to_string(offsetZ);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSetGlobalOffsetExp(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        uint32_t offsetX,                               ///< [in] global offset for X dimension to use for this kernel
+        uint32_t offsetY,                               ///< [in] global offset for Y dimension to use for this kernel
+        uint32_t offsetZ                                ///< [in] global offset for Z dimension to use for this kernel
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSetGlobalOffsetExp(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", offsetX=";
+        oss << loader::to_string(offsetX);
+        oss << ", offsetY=";
+        oss << loader::to_string(offsetY);
+        oss << ", offsetZ=";
+        oss << loader::to_string(offsetZ);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceReserveCacheExt(
         ze_result_t result,
@@ -5887,28 +9306,47 @@ namespace validation_layer
         size_t cacheReservationSize                     ///< [in] value for reserving size, in bytes. If zero, then the driver
                                                         ///< shall remove prior reservation
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceReserveCacheExt(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "cacheLevel=";
         oss << loader::to_string(cacheLevel);
-        
         oss << ", ";
         oss << "cacheReservationSize=";
         oss << loader::to_string(cacheReservationSize);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceReserveCacheExt(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        size_t cacheLevel,                              ///< [in] cache level where application want to reserve. If zero, then the
+                                                        ///< driver shall default to last level of cache and attempt to reserve in
+                                                        ///< that cache.
+        size_t cacheReservationSize                     ///< [in] value for reserving size, in bytes. If zero, then the driver
+                                                        ///< shall remove prior reservation
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceReserveCacheExt(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", cacheLevel=";
+        oss << loader::to_string(cacheLevel);
+        oss << ", cacheReservationSize=";
+        oss << loader::to_string(cacheReservationSize);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceSetCacheAdviceExt(
         ze_result_t result,
@@ -5917,32 +9355,50 @@ namespace validation_layer
         size_t regionSize,                              ///< [in] region size, in pages
         ze_cache_ext_region_t cacheRegion               ///< [in] reservation region
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceSetCacheAdviceExt(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "regionSize=";
         oss << loader::to_string(regionSize);
-        
         oss << ", ";
         oss << "cacheRegion=";
         oss << loader::to_string(cacheRegion);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceSetCacheAdviceExt(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object
+        void* ptr,                                      ///< [in] memory pointer to query
+        size_t regionSize,                              ///< [in] region size, in pages
+        ze_cache_ext_region_t cacheRegion               ///< [in] reservation region
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceSetCacheAdviceExt(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", regionSize=";
+        oss << loader::to_string(regionSize);
+        oss << ", cacheRegion=";
+        oss << loader::to_string(cacheRegion);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventQueryTimestampsExp(
         ze_result_t result,
@@ -5956,57 +9412,113 @@ namespace validation_layer
         ze_kernel_timestamp_result_t* pTimestamps       ///< [in,out][optional][range(0, *pCount)] array of timestamp results.
                                                         ///< if count is less than the number of timestamps available, then driver
                                                         ///< shall only retrieve that number of timestamps.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventQueryTimestampsExp(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pTimestamps=";
-        oss << loader::to_string(pTimestamps);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pTimestamps != nullptr && pCount != nullptr) {
+            oss << arrayToString(pTimestamps, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pTimestamps));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventQueryTimestampsExp(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device to query
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of timestamp results.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of timestamps available.
+                                                        ///< if count is greater than the number of timestamps available, then the
+                                                        ///< driver shall update the value with the correct number of timestamps available.
+        ze_kernel_timestamp_result_t* pTimestamps       ///< [in,out][optional][range(0, *pCount)] array of timestamp results.
+                                                        ///< if count is less than the number of timestamps available, then driver
+                                                        ///< shall only retrieve that number of timestamps.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventQueryTimestampsExp(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pTimestamps=";
+        oss << loader::to_string(static_cast<const void*>(pTimestamps));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageGetMemoryPropertiesExp(
         ze_result_t result,
         ze_image_handle_t hImage,                       ///< [in] handle of image object
         ze_image_memory_properties_exp_t* pMemoryProperties ///< [in,out] query result for image memory properties.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageGetMemoryPropertiesExp(";
-        
-        
         oss << "hImage=";
         oss << loader::to_string(hImage);
-        
         oss << ", ";
         oss << "pMemoryProperties=";
-        oss << loader::to_string(pMemoryProperties);
+        if (result == ZE_RESULT_SUCCESS && pMemoryProperties != nullptr) {
+            oss << loader::to_string(pMemoryProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pMemoryProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageGetMemoryPropertiesExp(
+        ze_image_handle_t hImage,                       ///< [in] handle of image object
+        ze_image_memory_properties_exp_t* pMemoryProperties ///< [in,out] query result for image memory properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageGetMemoryPropertiesExp(";
+        oss << "hImage=";
+        oss << loader::to_string(hImage);
+        oss << ", pMemoryProperties=";
+        oss << inputStructHeaderToString(pMemoryProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageViewCreateExt(
         ze_result_t result,
@@ -6016,41 +9528,61 @@ namespace validation_layer
         ze_image_handle_t hImage,                       ///< [in] handle of image object to create view from
         ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageViewCreateExt(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "hImage=";
         oss << loader::to_string(hImage);
-        
         oss << ", ";
         oss << "phImageView=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phImageView != nullptr) {
             oss << loader::to_string(*phImageView);
         } else {
-            oss << loader::to_string(phImageView);
+            oss << loader::to_string(static_cast<const void*>(phImageView));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageViewCreateExt(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
+        ze_image_handle_t hImage,                       ///< [in] handle of image object to create view from
+        ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageViewCreateExt(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", hImage=";
+        oss << loader::to_string(hImage);
+        oss << ", phImageView=";
+        oss << loader::to_string(static_cast<const void*>(phImageView));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageViewCreateExp(
         ze_result_t result,
@@ -6060,59 +9592,77 @@ namespace validation_layer
         ze_image_handle_t hImage,                       ///< [in] handle of image object to create view from
         ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageViewCreateExp(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "hImage=";
         oss << loader::to_string(hImage);
-        
         oss << ", ";
         oss << "phImageView=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phImageView != nullptr) {
             oss << loader::to_string(*phImageView);
         } else {
-            oss << loader::to_string(phImageView);
+            oss << loader::to_string(static_cast<const void*>(phImageView));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageViewCreateExp(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        const ze_image_desc_t* desc,                    ///< [in] pointer to image descriptor
+        ze_image_handle_t hImage,                       ///< [in] handle of image object to create view from
+        ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageViewCreateExp(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", hImage=";
+        oss << loader::to_string(hImage);
+        oss << ", phImageView=";
+        oss << loader::to_string(static_cast<const void*>(phImageView));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelSchedulingHintExp(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
         ze_scheduling_hint_exp_desc_t* pHint            ///< [in] pointer to kernel scheduling hint descriptor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelSchedulingHintExp(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pHint=";
         oss << loader::to_string(pHint);
@@ -6120,29 +9670,63 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelSchedulingHintExp(
+        ze_kernel_handle_t hKernel,                     ///< [in] handle of the kernel object
+        ze_scheduling_hint_exp_desc_t* pHint            ///< [in] pointer to kernel scheduling hint descriptor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelSchedulingHintExp(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pHint=";
+        oss << loader::to_string(pHint);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDevicePciGetPropertiesExt(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device object.
         ze_pci_ext_properties_t* pPciProperties         ///< [in,out] returns the PCI properties of the device.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDevicePciGetPropertiesExt(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pPciProperties=";
-        oss << loader::to_string(pPciProperties);
+        if (result == ZE_RESULT_SUCCESS && pPciProperties != nullptr) {
+            oss << loader::to_string(pPciProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pPciProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDevicePciGetPropertiesExt(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device object.
+        ze_pci_ext_properties_t* pPciProperties         ///< [in,out] returns the PCI properties of the device.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDevicePciGetPropertiesExt(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pPciProperties=";
+        oss << inputStructHeaderToString(pPciProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopyToMemoryExt(
         ze_result_t result,
@@ -6160,52 +9744,84 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopyToMemoryExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "hSrcImage=";
         oss << loader::to_string(hSrcImage);
-        
         oss << ", ";
         oss << "pSrcRegion=";
         oss << loader::to_string(pSrcRegion);
-        
         oss << ", ";
         oss << "destRowPitch=";
         oss << loader::to_string(destRowPitch);
-        
         oss << ", ";
         oss << "destSlicePitch=";
         oss << loader::to_string(destSlicePitch);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopyToMemoryExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination memory to copy to
+        ze_image_handle_t hSrcImage,                    ///< [in] handle of source image to copy from
+        const ze_image_region_t* pSrcRegion,            ///< [in][optional] source region descriptor
+        uint32_t destRowPitch,                          ///< [in] size in bytes of the 1D slice of the 2D region of a 2D or 3D
+                                                        ///< image or each image of a 1D or 2D image array being written
+        uint32_t destSlicePitch,                        ///< [in] size in bytes of the 2D slice of the 3D region of a 3D image or
+                                                        ///< each image of a 1D or 2D image array being written
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopyToMemoryExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", hSrcImage=";
+        oss << loader::to_string(hSrcImage);
+        oss << ", pSrcRegion=";
+        oss << loader::to_string(pSrcRegion);
+        oss << ", destRowPitch=";
+        oss << loader::to_string(destRowPitch);
+        oss << ", destSlicePitch=";
+        oss << loader::to_string(destSlicePitch);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendImageCopyFromMemoryExt(
         ze_result_t result,
@@ -6223,46 +9839,37 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendImageCopyFromMemoryExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hDstImage=";
         oss << loader::to_string(hDstImage);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "pDstRegion=";
         oss << loader::to_string(pDstRegion);
-        
         oss << ", ";
         oss << "srcRowPitch=";
         oss << loader::to_string(srcRowPitch);
-        
         oss << ", ";
         oss << "srcSlicePitch=";
         oss << loader::to_string(srcSlicePitch);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -6270,34 +9877,95 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendImageCopyFromMemoryExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        ze_image_handle_t hDstImage,                    ///< [in] handle of destination image to copy to
+        const void* srcptr,                             ///< [in] pointer to source memory to copy from
+        const ze_image_region_t* pDstRegion,            ///< [in][optional] destination region descriptor
+        uint32_t srcRowPitch,                           ///< [in] size in bytes of the 1D slice of the 2D region of a 2D or 3D
+                                                        ///< image or each image of a 1D or 2D image array being read
+        uint32_t srcSlicePitch,                         ///< [in] size in bytes of the 2D slice of the 3D region of a 3D image or
+                                                        ///< each image of a 1D or 2D image array being read
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendImageCopyFromMemoryExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hDstImage=";
+        oss << loader::to_string(hDstImage);
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", pDstRegion=";
+        oss << loader::to_string(pDstRegion);
+        oss << ", srcRowPitch=";
+        oss << loader::to_string(srcRowPitch);
+        oss << ", srcSlicePitch=";
+        oss << loader::to_string(srcSlicePitch);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageGetAllocPropertiesExt(
         ze_result_t result,
         ze_context_handle_t hContext,                   ///< [in] handle of the context object
         ze_image_handle_t hImage,                       ///< [in] handle of image object to query
         ze_image_allocation_ext_properties_t* pImageAllocProperties ///< [in,out] query result for image allocation properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageGetAllocPropertiesExt(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hImage=";
         oss << loader::to_string(hImage);
-        
         oss << ", ";
         oss << "pImageAllocProperties=";
-        oss << loader::to_string(pImageAllocProperties);
+        if (result == ZE_RESULT_SUCCESS && pImageAllocProperties != nullptr) {
+            oss << loader::to_string(pImageAllocProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pImageAllocProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageGetAllocPropertiesExt(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_image_handle_t hImage,                       ///< [in] handle of image object to query
+        ze_image_allocation_ext_properties_t* pImageAllocProperties ///< [in,out] query result for image allocation properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageGetAllocPropertiesExt(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hImage=";
+        oss << loader::to_string(hImage);
+        oss << ", pImageAllocProperties=";
+        oss << inputStructHeaderToString(pImageAllocProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeModuleInspectLinkageExt(
         ze_result_t result,
@@ -6308,37 +9976,57 @@ namespace validation_layer
         ze_module_build_log_handle_t* phLog             ///< [out] pointer to handle of linkage inspection log. Log object will
                                                         ///< contain separate lists of imports, un-resolvable imports, and exports.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeModuleInspectLinkageExt(";
-        
-        
         oss << "pInspectDesc=";
         oss << loader::to_string(pInspectDesc);
-        
         oss << ", ";
         oss << "numModules=";
         oss << loader::to_string(numModules);
-        
         oss << ", ";
         oss << "phModules=";
         oss << loader::to_string(phModules);
-        
         oss << ", ";
         oss << "phLog=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phLog != nullptr) {
             oss << loader::to_string(*phLog);
         } else {
-            oss << loader::to_string(phLog);
+            oss << loader::to_string(static_cast<const void*>(phLog));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeModuleInspectLinkageExt(
+        ze_linkage_inspection_ext_desc_t* pInspectDesc, ///< [in] pointer to linkage inspection descriptor structure.
+        uint32_t numModules,                            ///< [in] number of modules to be inspected pointed to by phModules.
+        ze_module_handle_t* phModules,                  ///< [in][range(0, numModules)] pointer to an array of modules to be
+                                                        ///< inspected for import dependencies.
+        ze_module_build_log_handle_t* phLog             ///< [out] pointer to handle of linkage inspection log. Log object will
+                                                        ///< contain separate lists of imports, un-resolvable imports, and exports.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeModuleInspectLinkageExt(";
+        oss << "pInspectDesc=";
+        oss << loader::to_string(pInspectDesc);
+        oss << ", numModules=";
+        oss << loader::to_string(numModules);
+        oss << ", phModules=";
+        oss << arrayToString(phModules, static_cast<size_t>(numModules));
+        oss << ", phLog=";
+        oss << loader::to_string(static_cast<const void*>(phLog));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemFreeExt(
         ze_result_t result,
@@ -6346,28 +10034,44 @@ namespace validation_layer
         const ze_memory_free_ext_desc_t* pMemFreeDesc,  ///< [in] pointer to memory free descriptor
         void* ptr                                       ///< [in][release] pointer to memory to free
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemFreeExt(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "pMemFreeDesc=";
         oss << loader::to_string(pMemFreeDesc);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemFreeExt(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const ze_memory_free_ext_desc_t* pMemFreeDesc,  ///< [in] pointer to memory free descriptor
+        void* ptr                                       ///< [in][release] pointer to memory to free
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemFreeExt(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", pMemFreeDesc=";
+        oss << loader::to_string(pMemFreeDesc);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricVertexGetExp(
         ze_result_t result,
@@ -6381,29 +10085,66 @@ namespace validation_layer
         ze_fabric_vertex_handle_t* phVertices           ///< [in,out][optional][range(0, *pCount)] array of handle of fabric vertices.
                                                         ///< if count is less than the number of fabric vertices available, then
                                                         ///< driver shall only retrieve that number of fabric vertices.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricVertexGetExp(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phVertices=";
-        oss << loader::to_string(phVertices);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phVertices != nullptr && pCount != nullptr) {
+            oss << arrayToString(phVertices, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phVertices));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricVertexGetExp(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of the driver instance
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of fabric vertices.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of fabric vertices available.
+                                                        ///< if count is greater than the number of fabric vertices available, then
+                                                        ///< the driver shall update the value with the correct number of fabric
+                                                        ///< vertices available.
+        ze_fabric_vertex_handle_t* phVertices           ///< [in,out][optional][range(0, *pCount)] array of handle of fabric vertices.
+                                                        ///< if count is less than the number of fabric vertices available, then
+                                                        ///< driver shall only retrieve that number of fabric vertices.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricVertexGetExp(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phVertices=";
+        oss << loader::to_string(static_cast<const void*>(phVertices));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricVertexGetSubVerticesExp(
         ze_result_t result,
@@ -6417,111 +10158,194 @@ namespace validation_layer
         ze_fabric_vertex_handle_t* phSubvertices        ///< [in,out][optional][range(0, *pCount)] array of handle of sub-vertices.
                                                         ///< if count is less than the number of sub-vertices available, then
                                                         ///< driver shall only retrieve that number of sub-vertices.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricVertexGetSubVerticesExp(";
-        
-        
         oss << "hVertex=";
         oss << loader::to_string(hVertex);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phSubvertices=";
-        oss << loader::to_string(phSubvertices);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phSubvertices != nullptr && pCount != nullptr) {
+            oss << arrayToString(phSubvertices, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phSubvertices));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricVertexGetSubVerticesExp(
+        ze_fabric_vertex_handle_t hVertex,              ///< [in] handle of the fabric vertex object
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of sub-vertices.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of sub-vertices available.
+                                                        ///< if count is greater than the number of sub-vertices available, then
+                                                        ///< the driver shall update the value with the correct number of
+                                                        ///< sub-vertices available.
+        ze_fabric_vertex_handle_t* phSubvertices        ///< [in,out][optional][range(0, *pCount)] array of handle of sub-vertices.
+                                                        ///< if count is less than the number of sub-vertices available, then
+                                                        ///< driver shall only retrieve that number of sub-vertices.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricVertexGetSubVerticesExp(";
+        oss << "hVertex=";
+        oss << loader::to_string(hVertex);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phSubvertices=";
+        oss << loader::to_string(static_cast<const void*>(phSubvertices));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricVertexGetPropertiesExp(
         ze_result_t result,
         ze_fabric_vertex_handle_t hVertex,              ///< [in] handle of the fabric vertex
         ze_fabric_vertex_exp_properties_t* pVertexProperties///< [in,out] query result for fabric vertex properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricVertexGetPropertiesExp(";
-        
-        
         oss << "hVertex=";
         oss << loader::to_string(hVertex);
-        
         oss << ", ";
         oss << "pVertexProperties=";
-        oss << loader::to_string(pVertexProperties);
+        if (result == ZE_RESULT_SUCCESS && pVertexProperties != nullptr) {
+            oss << loader::to_string(pVertexProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pVertexProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricVertexGetPropertiesExp(
+        ze_fabric_vertex_handle_t hVertex,              ///< [in] handle of the fabric vertex
+        ze_fabric_vertex_exp_properties_t* pVertexProperties///< [in,out] query result for fabric vertex properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricVertexGetPropertiesExp(";
+        oss << "hVertex=";
+        oss << loader::to_string(hVertex);
+        oss << ", pVertexProperties=";
+        oss << inputStructHeaderToString(pVertexProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricVertexGetDeviceExp(
         ze_result_t result,
         ze_fabric_vertex_handle_t hVertex,              ///< [in] handle of the fabric vertex
         ze_device_handle_t* phDevice                    ///< [out] device handle corresponding to fabric vertex
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricVertexGetDeviceExp(";
-        
-        
         oss << "hVertex=";
         oss << loader::to_string(hVertex);
-        
         oss << ", ";
         oss << "phDevice=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phDevice != nullptr) {
             oss << loader::to_string(*phDevice);
         } else {
-            oss << loader::to_string(phDevice);
+            oss << loader::to_string(static_cast<const void*>(phDevice));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricVertexGetDeviceExp(
+        ze_fabric_vertex_handle_t hVertex,              ///< [in] handle of the fabric vertex
+        ze_device_handle_t* phDevice                    ///< [out] device handle corresponding to fabric vertex
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricVertexGetDeviceExp(";
+        oss << "hVertex=";
+        oss << loader::to_string(hVertex);
+        oss << ", phDevice=";
+        oss << loader::to_string(static_cast<const void*>(phDevice));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetFabricVertexExp(
         ze_result_t result,
         ze_device_handle_t hDevice,                     ///< [in] handle of the device
         ze_fabric_vertex_handle_t* phVertex             ///< [out] fabric vertex handle corresponding to device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetFabricVertexExp(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "phVertex=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phVertex != nullptr) {
             oss << loader::to_string(*phVertex);
         } else {
-            oss << loader::to_string(phVertex);
+            oss << loader::to_string(static_cast<const void*>(phVertex));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetFabricVertexExp(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_fabric_vertex_handle_t* phVertex             ///< [out] fabric vertex handle corresponding to device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetFabricVertexExp(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", phVertex=";
+        oss << loader::to_string(static_cast<const void*>(phVertex));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricEdgeGetExp(
         ze_result_t result,
@@ -6536,33 +10360,72 @@ namespace validation_layer
         ze_fabric_edge_handle_t* phEdges                ///< [in,out][optional][range(0, *pCount)] array of handle of fabric edges.
                                                         ///< if count is less than the number of fabric edges available, then
                                                         ///< driver shall only retrieve that number of fabric edges.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricEdgeGetExp(";
-        
-        
         oss << "hVertexA=";
         oss << loader::to_string(hVertexA);
-        
         oss << ", ";
         oss << "hVertexB=";
         oss << loader::to_string(hVertexB);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "phEdges=";
-        oss << loader::to_string(phEdges);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && phEdges != nullptr && pCount != nullptr) {
+            oss << arrayToString(phEdges, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(phEdges));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricEdgeGetExp(
+        ze_fabric_vertex_handle_t hVertexA,             ///< [in] handle of first fabric vertex instance
+        ze_fabric_vertex_handle_t hVertexB,             ///< [in] handle of second fabric vertex instance
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of fabric edges.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of fabric edges available.
+                                                        ///< if count is greater than the number of fabric edges available, then
+                                                        ///< the driver shall update the value with the correct number of fabric
+                                                        ///< edges available.
+        ze_fabric_edge_handle_t* phEdges                ///< [in,out][optional][range(0, *pCount)] array of handle of fabric edges.
+                                                        ///< if count is less than the number of fabric edges available, then
+                                                        ///< driver shall only retrieve that number of fabric edges.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricEdgeGetExp(";
+        oss << "hVertexA=";
+        oss << loader::to_string(hVertexA);
+        oss << ", hVertexB=";
+        oss << loader::to_string(hVertexB);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", phEdges=";
+        oss << loader::to_string(static_cast<const void*>(phEdges));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricEdgeGetVerticesExp(
         ze_result_t result,
@@ -6570,62 +10433,96 @@ namespace validation_layer
         ze_fabric_vertex_handle_t* phVertexA,           ///< [out] fabric vertex connected to one end of the given fabric edge.
         ze_fabric_vertex_handle_t* phVertexB            ///< [out] fabric vertex connected to other end of the given fabric edge.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricEdgeGetVerticesExp(";
-        
-        
         oss << "hEdge=";
         oss << loader::to_string(hEdge);
-        
         oss << ", ";
         oss << "phVertexA=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phVertexA != nullptr) {
             oss << loader::to_string(*phVertexA);
         } else {
-            oss << loader::to_string(phVertexA);
+            oss << loader::to_string(static_cast<const void*>(phVertexA));
         }
-        
         oss << ", ";
         oss << "phVertexB=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phVertexB != nullptr) {
             oss << loader::to_string(*phVertexB);
         } else {
-            oss << loader::to_string(phVertexB);
+            oss << loader::to_string(static_cast<const void*>(phVertexB));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricEdgeGetVerticesExp(
+        ze_fabric_edge_handle_t hEdge,                  ///< [in] handle of the fabric edge instance
+        ze_fabric_vertex_handle_t* phVertexA,           ///< [out] fabric vertex connected to one end of the given fabric edge.
+        ze_fabric_vertex_handle_t* phVertexB            ///< [out] fabric vertex connected to other end of the given fabric edge.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricEdgeGetVerticesExp(";
+        oss << "hEdge=";
+        oss << loader::to_string(hEdge);
+        oss << ", phVertexA=";
+        oss << loader::to_string(static_cast<const void*>(phVertexA));
+        oss << ", phVertexB=";
+        oss << loader::to_string(static_cast<const void*>(phVertexB));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeFabricEdgeGetPropertiesExp(
         ze_result_t result,
         ze_fabric_edge_handle_t hEdge,                  ///< [in] handle of the fabric edge
         ze_fabric_edge_exp_properties_t* pEdgeProperties///< [in,out] query result for fabric edge properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeFabricEdgeGetPropertiesExp(";
-        
-        
         oss << "hEdge=";
         oss << loader::to_string(hEdge);
-        
         oss << ", ";
         oss << "pEdgeProperties=";
-        oss << loader::to_string(pEdgeProperties);
+        if (result == ZE_RESULT_SUCCESS && pEdgeProperties != nullptr) {
+            oss << loader::to_string(pEdgeProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pEdgeProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeFabricEdgeGetPropertiesExp(
+        ze_fabric_edge_handle_t hEdge,                  ///< [in] handle of the fabric edge
+        ze_fabric_edge_exp_properties_t* pEdgeProperties///< [in,out] query result for fabric edge properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeFabricEdgeGetPropertiesExp(";
+        oss << "hEdge=";
+        oss << loader::to_string(hEdge);
+        oss << ", pEdgeProperties=";
+        oss << inputStructHeaderToString(pEdgeProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeEventQueryKernelTimestampsExt(
         ze_result_t result,
@@ -6646,33 +10543,78 @@ namespace validation_layer
                                                         ///< the driver may only update `*pCount` elements, starting at element zero.
                                                         ///<    - if `*pCount` is greater than the number of event packets
                                                         ///< available, the driver may only update the valid elements.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeEventQueryKernelTimestampsExt(";
-        
-        
         oss << "hEvent=";
         oss << loader::to_string(hEvent);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pResults=";
-        oss << loader::to_string(pResults);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pResults != nullptr && pCount != nullptr) {
+            oss << arrayToString(pResults, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pResults));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeEventQueryKernelTimestampsExt(
+        ze_event_handle_t hEvent,                       ///< [in] handle of the event
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device to query
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of event packets available.
+                                                        ///<    - This value is implementation specific.
+                                                        ///<    - if `*pCount` is zero, then the driver shall update the value with
+                                                        ///< the total number of event packets available.
+                                                        ///<    - if `*pCount` is greater than the number of event packets
+                                                        ///< available, the driver shall update the value with the correct value.
+                                                        ///<    - Buffer(s) for query results must be sized by the application to
+                                                        ///< accommodate a minimum of `*pCount` elements.
+        ze_event_query_kernel_timestamps_results_ext_properties_t* pResults ///< [in,out][optional][range(0, *pCount)] pointer to event query
+                                                        ///< properties structure(s).
+                                                        ///<    - This parameter may be null when `*pCount` is zero.
+                                                        ///<    - if `*pCount` is less than the number of event packets available,
+                                                        ///< the driver may only update `*pCount` elements, starting at element zero.
+                                                        ///<    - if `*pCount` is greater than the number of event packets
+                                                        ///< available, the driver may only update the valid elements.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeEventQueryKernelTimestampsExt(";
+        oss << "hEvent=";
+        oss << loader::to_string(hEvent);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pResults=";
+        oss << loader::to_string(static_cast<const void*>(pResults));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderCreateExp(
         ze_result_t result,
@@ -6680,33 +10622,49 @@ namespace validation_layer
         const ze_rtas_builder_exp_desc_t* pDescriptor,  ///< [in] pointer to builder descriptor
         ze_rtas_builder_exp_handle_t* phBuilder         ///< [out] handle of builder object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderCreateExp(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pDescriptor=";
         oss << loader::to_string(pDescriptor);
-        
         oss << ", ";
         oss << "phBuilder=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phBuilder != nullptr) {
             oss << loader::to_string(*phBuilder);
         } else {
-            oss << loader::to_string(phBuilder);
+            oss << loader::to_string(static_cast<const void*>(phBuilder));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderCreateExp(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        const ze_rtas_builder_exp_desc_t* pDescriptor,  ///< [in] pointer to builder descriptor
+        ze_rtas_builder_exp_handle_t* phBuilder         ///< [out] handle of builder object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderCreateExp(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pDescriptor=";
+        oss << loader::to_string(pDescriptor);
+        oss << ", phBuilder=";
+        oss << loader::to_string(static_cast<const void*>(phBuilder));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderGetBuildPropertiesExp(
         ze_result_t result,
@@ -6714,28 +10672,48 @@ namespace validation_layer
         const ze_rtas_builder_build_op_exp_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
         ze_rtas_builder_exp_properties_t* pProperties   ///< [in,out] query result for builder properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderGetBuildPropertiesExp(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
-        
         oss << ", ";
         oss << "pBuildOpDescriptor=";
         oss << loader::to_string(pBuildOpDescriptor);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderGetBuildPropertiesExp(
+        ze_rtas_builder_exp_handle_t hBuilder,          ///< [in] handle of builder object
+        const ze_rtas_builder_build_op_exp_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
+        ze_rtas_builder_exp_properties_t* pProperties   ///< [in,out] query result for builder properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderGetBuildPropertiesExp(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ", pBuildOpDescriptor=";
+        oss << loader::to_string(pBuildOpDescriptor);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverRTASFormatCompatibilityCheckExp(
         ze_result_t result,
@@ -6743,28 +10721,44 @@ namespace validation_layer
         ze_rtas_format_exp_t rtasFormatA,               ///< [in] operand A
         ze_rtas_format_exp_t rtasFormatB                ///< [in] operand B
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverRTASFormatCompatibilityCheckExp(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "rtasFormatA=";
         oss << loader::to_string(rtasFormatA);
-        
         oss << ", ";
         oss << "rtasFormatB=";
         oss << loader::to_string(rtasFormatB);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverRTASFormatCompatibilityCheckExp(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        ze_rtas_format_exp_t rtasFormatA,               ///< [in] operand A
+        ze_rtas_format_exp_t rtasFormatB                ///< [in] operand B
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverRTASFormatCompatibilityCheckExp(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", rtasFormatA=";
+        oss << loader::to_string(rtasFormatA);
+        oss << ", rtasFormatB=";
+        oss << loader::to_string(rtasFormatB);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderBuildExp(
         ze_result_t result,
@@ -6782,171 +10776,276 @@ namespace validation_layer
         size_t* pRtasBufferSizeBytes                    ///< [out][optional] updated acceleration structure size requirement, in
                                                         ///< bytes
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderBuildExp(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
-        
         oss << ", ";
         oss << "pBuildOpDescriptor=";
         oss << loader::to_string(pBuildOpDescriptor);
-        
         oss << ", ";
         oss << "pScratchBuffer=";
         oss << loader::to_string(pScratchBuffer);
-        
         oss << ", ";
         oss << "scratchBufferSizeBytes=";
         oss << loader::to_string(scratchBufferSizeBytes);
-        
         oss << ", ";
         oss << "pRtasBuffer=";
         oss << loader::to_string(pRtasBuffer);
-        
         oss << ", ";
         oss << "rtasBufferSizeBytes=";
         oss << loader::to_string(rtasBufferSizeBytes);
-        
         oss << ", ";
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
-        
         oss << ", ";
         oss << "pBuildUserPtr=";
         oss << loader::to_string(pBuildUserPtr);
-        
         oss << ", ";
         oss << "pBounds=";
-        oss << loader::to_string(pBounds);
-        
+        if (result == ZE_RESULT_SUCCESS && pBounds != nullptr) {
+            oss << loader::to_string(pBounds);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pBounds));
+        }
         oss << ", ";
         oss << "pRtasBufferSizeBytes=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pRtasBufferSizeBytes != nullptr) {
             oss << loader::to_string(*pRtasBufferSizeBytes);
         } else {
-            oss << loader::to_string(pRtasBufferSizeBytes);
+            oss << loader::to_string(static_cast<const void*>(pRtasBufferSizeBytes));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderBuildExp(
+        ze_rtas_builder_exp_handle_t hBuilder,          ///< [in] handle of builder object
+        const ze_rtas_builder_build_op_exp_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
+        void* pScratchBuffer,                           ///< [in][range(0, `scratchBufferSizeBytes`)] scratch buffer to be used
+                                                        ///< during acceleration structure construction
+        size_t scratchBufferSizeBytes,                  ///< [in] size of scratch buffer, in bytes
+        void* pRtasBuffer,                              ///< [in] pointer to destination buffer
+        size_t rtasBufferSizeBytes,                     ///< [in] destination buffer size, in bytes
+        ze_rtas_parallel_operation_exp_handle_t hParallelOperation, ///< [in][optional] handle to parallel operation object
+        void* pBuildUserPtr,                            ///< [in][optional] pointer passed to callbacks
+        ze_rtas_aabb_exp_t* pBounds,                    ///< [in,out][optional] pointer to destination address for acceleration
+                                                        ///< structure bounds
+        size_t* pRtasBufferSizeBytes                    ///< [out][optional] updated acceleration structure size requirement, in
+                                                        ///< bytes
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderBuildExp(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ", pBuildOpDescriptor=";
+        oss << loader::to_string(pBuildOpDescriptor);
+        oss << ", pScratchBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pScratchBuffer));
+        oss << ", scratchBufferSizeBytes=";
+        oss << loader::to_string(scratchBufferSizeBytes);
+        oss << ", pRtasBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pRtasBuffer));
+        oss << ", rtasBufferSizeBytes=";
+        oss << loader::to_string(rtasBufferSizeBytes);
+        oss << ", hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ", pBuildUserPtr=";
+        oss << loader::to_string(static_cast<const void*>(pBuildUserPtr));
+        oss << ", pBounds=";
+        oss << inputStructHeaderToString(pBounds, 0);
+        oss << ", pRtasBufferSizeBytes=";
+        oss << loader::to_string(static_cast<const void*>(pRtasBufferSizeBytes));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderDestroyExp(
         ze_result_t result,
         ze_rtas_builder_exp_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderDestroyExp(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderDestroyExp(
+        ze_rtas_builder_exp_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderDestroyExp(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationCreateExp(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
         ze_rtas_parallel_operation_exp_handle_t* phParallelOperation///< [out] handle of parallel operation object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationCreateExp(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "phParallelOperation=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phParallelOperation != nullptr) {
             oss << loader::to_string(*phParallelOperation);
         } else {
-            oss << loader::to_string(phParallelOperation);
+            oss << loader::to_string(static_cast<const void*>(phParallelOperation));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationCreateExp(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        ze_rtas_parallel_operation_exp_handle_t* phParallelOperation///< [out] handle of parallel operation object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationCreateExp(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", phParallelOperation=";
+        oss << loader::to_string(static_cast<const void*>(phParallelOperation));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationGetPropertiesExp(
         ze_result_t result,
         ze_rtas_parallel_operation_exp_handle_t hParallelOperation, ///< [in] handle of parallel operation object
         ze_rtas_parallel_operation_exp_properties_t* pProperties///< [in,out] query result for parallel operation properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationGetPropertiesExp(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationGetPropertiesExp(
+        ze_rtas_parallel_operation_exp_handle_t hParallelOperation, ///< [in] handle of parallel operation object
+        ze_rtas_parallel_operation_exp_properties_t* pProperties///< [in,out] query result for parallel operation properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationGetPropertiesExp(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationJoinExp(
         ze_result_t result,
         ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in] handle of parallel operation object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationJoinExp(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationJoinExp(
+        ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in] handle of parallel operation object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationJoinExp(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationDestroyExp(
         ze_result_t result,
         ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationDestroyExp(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationDestroyExp(
+        ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationDestroyExp(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetPitchFor2dImage(
         ze_result_t result,
@@ -6957,103 +11056,153 @@ namespace validation_layer
         unsigned int elementSizeInBytes,                ///< [in] Element size in bytes
         size_t * rowPitch                               ///< [out] rowPitch
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetPitchFor2dImage(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "imageWidth=";
         oss << loader::to_string(imageWidth);
-        
         oss << ", ";
         oss << "imageHeight=";
         oss << loader::to_string(imageHeight);
-        
         oss << ", ";
         oss << "elementSizeInBytes=";
         oss << loader::to_string(elementSizeInBytes);
-        
         oss << ", ";
         oss << "rowPitch=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && rowPitch != nullptr) {
             oss << loader::to_string(*rowPitch);
         } else {
-            oss << loader::to_string(rowPitch);
+            oss << loader::to_string(static_cast<const void*>(rowPitch));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetPitchFor2dImage(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        size_t imageWidth,                              ///< [in] imageWidth
+        size_t imageHeight,                             ///< [in] imageHeight
+        unsigned int elementSizeInBytes,                ///< [in] Element size in bytes
+        size_t * rowPitch                               ///< [out] rowPitch
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetPitchFor2dImage(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", imageWidth=";
+        oss << loader::to_string(imageWidth);
+        oss << ", imageHeight=";
+        oss << loader::to_string(imageHeight);
+        oss << ", elementSizeInBytes=";
+        oss << loader::to_string(elementSizeInBytes);
+        oss << ", rowPitch=";
+        oss << loader::to_string(static_cast<const void*>(rowPitch));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeImageGetDeviceOffsetExp(
         ze_result_t result,
         ze_image_handle_t hImage,                       ///< [in] handle of the image
         uint64_t* pDeviceOffset                         ///< [out] bindless device offset for image
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeImageGetDeviceOffsetExp(";
-        
-        
         oss << "hImage=";
         oss << loader::to_string(hImage);
-        
         oss << ", ";
         oss << "pDeviceOffset=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pDeviceOffset != nullptr) {
             oss << loader::to_string(*pDeviceOffset);
         } else {
-            oss << loader::to_string(pDeviceOffset);
+            oss << loader::to_string(static_cast<const void*>(pDeviceOffset));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeImageGetDeviceOffsetExp(
+        ze_image_handle_t hImage,                       ///< [in] handle of the image
+        uint64_t* pDeviceOffset                         ///< [out] bindless device offset for image
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeImageGetDeviceOffsetExp(";
+        oss << "hImage=";
+        oss << loader::to_string(hImage);
+        oss << ", pDeviceOffset=";
+        oss << loader::to_string(static_cast<const void*>(pDeviceOffset));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListCreateCloneExp(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle to source command list (the command list to clone)
         ze_command_list_handle_t* phClonedCommandList   ///< [out] pointer to handle of the cloned command list
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListCreateCloneExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "phClonedCommandList=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phClonedCommandList != nullptr) {
             oss << loader::to_string(*phClonedCommandList);
         } else {
-            oss << loader::to_string(phClonedCommandList);
+            oss << loader::to_string(static_cast<const void*>(phClonedCommandList));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListCreateCloneExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle to source command list (the command list to clone)
+        ze_command_list_handle_t* phClonedCommandList   ///< [out] pointer to handle of the cloned command list
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListCreateCloneExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", phClonedCommandList=";
+        oss << loader::to_string(static_cast<const void*>(phClonedCommandList));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateAppendCommandListsExp(
         ze_result_t result,
@@ -7070,40 +11219,68 @@ namespace validation_layer
                                                         ///<    - if not null, all wait events must be satisfied prior to the start
                                                         ///< of any appended command list(s)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateAppendCommandListsExp(";
-        
-        
         oss << "hCommandListImmediate=";
         oss << loader::to_string(hCommandListImmediate);
-        
         oss << ", ";
         oss << "numCommandLists=";
         oss << loader::to_string(numCommandLists);
-        
         oss << ", ";
         oss << "phCommandLists=";
         oss << loader::to_string(phCommandLists);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateAppendCommandListsExp(
+        ze_command_list_handle_t hCommandListImmediate, ///< [in] handle of the immediate command list
+        uint32_t numCommandLists,                       ///< [in] number of command lists
+        ze_command_list_handle_t* phCommandLists,       ///< [in][range(0, numCommandLists)] handles of command lists
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+                                                        ///<    - if not null, this event is signaled after the completion of all
+                                                        ///< appended command lists
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing appended
+                                                        ///< command lists; must be 0 if nullptr == phWaitEvents
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handles of events to wait on
+                                                        ///< before executing appended command lists.
+                                                        ///<    - if not null, all wait events must be satisfied prior to the start
+                                                        ///< of any appended command list(s)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateAppendCommandListsExp(";
+        oss << "hCommandListImmediate=";
+        oss << loader::to_string(hCommandListImmediate);
+        oss << ", numCommandLists=";
+        oss << loader::to_string(numCommandLists);
+        oss << ", phCommandLists=";
+        oss << arrayToString(phCommandLists, static_cast<size_t>(numCommandLists));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListImmediateAppendCommandListsWithParameters(
         ze_result_t result,
@@ -7121,38 +11298,31 @@ namespace validation_layer
                                                         ///<    - if not null, all wait events must be satisfied prior to the start
                                                         ///< of any appended command list(s)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListImmediateAppendCommandListsWithParameters(";
-        
-        
         oss << "hCommandListImmediate=";
         oss << loader::to_string(hCommandListImmediate);
-        
         oss << ", ";
         oss << "numCommandLists=";
         oss << loader::to_string(numCommandLists);
-        
         oss << ", ";
         oss << "phCommandLists=";
         oss << loader::to_string(phCommandLists);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -7160,39 +11330,92 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListImmediateAppendCommandListsWithParameters(
+        ze_command_list_handle_t hCommandListImmediate, ///< [in] handle of the immediate command list
+        uint32_t numCommandLists,                       ///< [in] number of command lists
+        ze_command_list_handle_t* phCommandLists,       ///< [in][range(0, numCommandLists)] handles of command lists
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+                                                        ///<    - if not null, this event is signaled after the completion of all
+                                                        ///< appended command lists
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before executing appended
+                                                        ///< command lists; must be 0 if nullptr == phWaitEvents
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handles of events to wait on
+                                                        ///< before executing appended command lists.
+                                                        ///<    - if not null, all wait events must be satisfied prior to the start
+                                                        ///< of any appended command list(s)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListImmediateAppendCommandListsWithParameters(";
+        oss << "hCommandListImmediate=";
+        oss << loader::to_string(hCommandListImmediate);
+        oss << ", numCommandLists=";
+        oss << loader::to_string(numCommandLists);
+        oss << ", phCommandLists=";
+        oss << arrayToString(phCommandLists, static_cast<size_t>(numCommandLists));
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetNextCommandIdExp(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         const ze_mutable_command_id_exp_desc_t* desc,   ///< [in] pointer to mutable command identifier descriptor
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetNextCommandIdExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "pCommandId=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pCommandId != nullptr) {
             oss << loader::to_string(*pCommandId);
         } else {
-            oss << loader::to_string(pCommandId);
+            oss << loader::to_string(static_cast<const void*>(pCommandId));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetNextCommandIdExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_command_id_exp_desc_t* desc,   ///< [in] pointer to mutable command identifier descriptor
+        uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetNextCommandIdExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", pCommandId=";
+        oss << loader::to_string(static_cast<const void*>(pCommandId));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetNextCommandIdWithKernelsExp(
         ze_result_t result,
@@ -7204,46 +11427,68 @@ namespace validation_layer
                                                         ///< call
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetNextCommandIdWithKernelsExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && desc != nullptr) {
             oss << loader::to_string(*desc);
         } else {
-            oss << loader::to_string(desc);
+            oss << loader::to_string(static_cast<const void*>(desc));
         }
-        
         oss << ", ";
         oss << "numKernels=";
         oss << loader::to_string(numKernels);
-        
         oss << ", ";
         oss << "phKernels=";
         oss << loader::to_string(phKernels);
-        
         oss << ", ";
         oss << "pCommandId=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pCommandId != nullptr) {
             oss << loader::to_string(*pCommandId);
         } else {
-            oss << loader::to_string(pCommandId);
+            oss << loader::to_string(static_cast<const void*>(pCommandId));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetNextCommandIdWithKernelsExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_command_id_exp_desc_t* desc,   ///< [in][out] pointer to mutable command identifier descriptor
+        uint32_t numKernels,                            ///< [in][optional] number of entries on phKernels list
+        ze_kernel_handle_t* phKernels,                  ///< [in][optional][range(0, numKernels)] list of kernels that user can
+                                                        ///< switch between using ::zeCommandListUpdateMutableCommandKernelsExp
+                                                        ///< call
+        uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetNextCommandIdWithKernelsExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", numKernels=";
+        oss << loader::to_string(numKernels);
+        oss << ", phKernels=";
+        oss << arrayToString(phKernels, static_cast<size_t>(numKernels));
+        oss << ", pCommandId=";
+        oss << loader::to_string(static_cast<const void*>(pCommandId));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandsExp(
         ze_result_t result,
@@ -7251,18 +11496,16 @@ namespace validation_layer
         const ze_mutable_commands_exp_desc_t* desc      ///< [in] pointer to mutable commands descriptor; multiple descriptors may
                                                         ///< be chained via `pNext` member
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandsExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
@@ -7270,35 +11513,67 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandsExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_commands_exp_desc_t* desc      ///< [in] pointer to mutable commands descriptor; multiple descriptors may
+                                                        ///< be chained via `pNext` member
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandsExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListIsMutableExp(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_bool_t* pIsMutable                           ///< [out] pointer bool determining whether command list was created with
                                                         ///< mutable extension
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListIsMutableExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pIsMutable=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIsMutable != nullptr) {
-            oss << loader::to_string(*pIsMutable);
+            oss << loader::to_string_bool(*pIsMutable);
         } else {
-            oss << loader::to_string(pIsMutable);
+            oss << loader::to_string(static_cast<const void*>(pIsMutable));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListIsMutableExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_bool_t* pIsMutable                           ///< [out] pointer bool determining whether command list was created with
+                                                        ///< mutable extension
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListIsMutableExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pIsMutable=";
+        oss << loader::to_string(static_cast<const void*>(pIsMutable));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandSignalEventExp(
         ze_result_t result,
@@ -7306,28 +11581,44 @@ namespace validation_layer
         uint64_t commandId,                             ///< [in] command identifier
         ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandSignalEventExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "commandId=";
         oss << loader::to_string(commandId);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandSignalEventExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint64_t commandId,                             ///< [in] command identifier
+        ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandSignalEventExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", commandId=";
+        oss << loader::to_string(commandId);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandWaitEventsExp(
         ze_result_t result,
@@ -7337,32 +11628,51 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandWaitEventsExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "commandId=";
         oss << loader::to_string(commandId);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandWaitEventsExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint64_t commandId,                             ///< [in] command identifier
+        uint32_t numWaitEvents,                         ///< [in][optional] the number of wait events
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandWaitEventsExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", commandId=";
+        oss << loader::to_string(commandId);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandKernelsExp(
         ze_result_t result,
@@ -7372,26 +11682,22 @@ namespace validation_layer
         ze_kernel_handle_t* phKernels                   ///< [in][range(0, numKernels)] handle of the kernel for a command
                                                         ///< identifier to switch to
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandKernelsExp(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numKernels=";
         oss << loader::to_string(numKernels);
-        
         oss << ", ";
         oss << "pCommandId=";
         oss << loader::to_string(pCommandId);
-        
         oss << ", ";
         oss << "phKernels=";
         oss << loader::to_string(phKernels);
@@ -7399,34 +11705,85 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandKernelsExp(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numKernels,                            ///< [in] the number of kernels to update
+        uint64_t* pCommandId,                           ///< [in][range(0, numKernels)] command identifier
+        ze_kernel_handle_t* phKernels                   ///< [in][range(0, numKernels)] handle of the kernel for a command
+                                                        ///< identifier to switch to
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandKernelsExp(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numKernels=";
+        oss << loader::to_string(numKernels);
+        oss << ", pCommandId=";
+        oss << arrayToString(pCommandId, static_cast<size_t>(numKernels));
+        oss << ", phKernels=";
+        oss << arrayToString(phKernels, static_cast<size_t>(numKernels));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetBinaryExp(
         ze_result_t result,
         ze_kernel_handle_t hKernel,                     ///< [in] Kernel handle.
         size_t* pSize,                                  ///< [in,out] pointer to variable with size of GEN ISA binary.
         uint8_t* pKernelBinary                          ///< [in,out] pointer to storage area for GEN ISA binary function.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetBinaryExp(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pKernelBinary=";
-        oss << loader::to_string(pKernelBinary);
+        if (result == ZE_RESULT_SUCCESS && pKernelBinary != nullptr) {
+            oss << loader::to_string(pKernelBinary);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pKernelBinary));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetBinaryExp(
+        ze_kernel_handle_t hKernel,                     ///< [in] Kernel handle.
+        size_t* pSize,                                  ///< [in,out] pointer to variable with size of GEN ISA binary.
+        uint8_t* pKernelBinary                          ///< [in,out] pointer to storage area for GEN ISA binary function.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetBinaryExp(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pKernelBinary=";
+        oss << loader::to_string(static_cast<const void*>(pKernelBinary));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceImportExternalSemaphoreExt(
         ze_result_t result,
@@ -7434,52 +11791,80 @@ namespace validation_layer
         const ze_external_semaphore_ext_desc_t* desc,   ///< [in] The pointer to external semaphore descriptor.
         ze_external_semaphore_ext_handle_t* phSemaphore ///< [out] The handle of the external semaphore imported.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceImportExternalSemaphoreExt(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "phSemaphore=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phSemaphore != nullptr) {
             oss << loader::to_string(*phSemaphore);
         } else {
-            oss << loader::to_string(phSemaphore);
+            oss << loader::to_string(static_cast<const void*>(phSemaphore));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceImportExternalSemaphoreExt(
+        ze_device_handle_t hDevice,                     ///< [in] The device handle.
+        const ze_external_semaphore_ext_desc_t* desc,   ///< [in] The pointer to external semaphore descriptor.
+        ze_external_semaphore_ext_handle_t* phSemaphore ///< [out] The handle of the external semaphore imported.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceImportExternalSemaphoreExt(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", phSemaphore=";
+        oss << loader::to_string(static_cast<const void*>(phSemaphore));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceReleaseExternalSemaphoreExt(
         ze_result_t result,
         ze_external_semaphore_ext_handle_t hSemaphore   ///< [in] The handle of the external semaphore.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceReleaseExternalSemaphoreExt(";
-        
-        
         oss << "hSemaphore=";
         oss << loader::to_string(hSemaphore);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceReleaseExternalSemaphoreExt(
+        ze_external_semaphore_ext_handle_t hSemaphore   ///< [in] The handle of the external semaphore.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceReleaseExternalSemaphoreExt(";
+        oss << "hSemaphore=";
+        oss << loader::to_string(hSemaphore);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendSignalExternalSemaphoreExt(
         ze_result_t result,
@@ -7495,44 +11880,72 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendSignalExternalSemaphoreExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numSemaphores=";
         oss << loader::to_string(numSemaphores);
-        
         oss << ", ";
         oss << "phSemaphores=";
         oss << loader::to_string(phSemaphores);
-        
         oss << ", ";
         oss << "signalParams=";
         oss << loader::to_string(signalParams);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendSignalExternalSemaphoreExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] The command list handle.
+        uint32_t numSemaphores,                         ///< [in] The number of external semaphores.
+        ze_external_semaphore_ext_handle_t* phSemaphores,   ///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore handles to be appended into command list.
+        ze_external_semaphore_signal_params_ext_t* signalParams,///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore signal parameters.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendSignalExternalSemaphoreExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numSemaphores=";
+        oss << loader::to_string(numSemaphores);
+        oss << ", phSemaphores=";
+        oss << arrayToString(phSemaphores, static_cast<size_t>(numSemaphores));
+        oss << ", signalParams=";
+        oss << arrayToString(signalParams, static_cast<size_t>(numSemaphores));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendWaitExternalSemaphoreExt(
         ze_result_t result,
@@ -7548,44 +11961,72 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendWaitExternalSemaphoreExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numSemaphores=";
         oss << loader::to_string(numSemaphores);
-        
         oss << ", ";
         oss << "phSemaphores=";
         oss << loader::to_string(phSemaphores);
-        
         oss << ", ";
         oss << "waitParams=";
         oss << loader::to_string(waitParams);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendWaitExternalSemaphoreExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] The command list handle.
+        uint32_t numSemaphores,                         ///< [in] The number of external semaphores.
+        ze_external_semaphore_ext_handle_t* phSemaphores,   ///< [in][range(0,numSemaphores)] The array of pointers to external
+                                                        ///< semaphore handles to append into command list.
+        ze_external_semaphore_wait_params_ext_t* waitParams,///< [in][range(0,numSemaphores)] The array of pointers to external
+                                                        ///< semaphore wait parameters.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendWaitExternalSemaphoreExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numSemaphores=";
+        oss << loader::to_string(numSemaphores);
+        oss << ", phSemaphores=";
+        oss << arrayToString(phSemaphores, static_cast<size_t>(numSemaphores));
+        oss << ", waitParams=";
+        oss << arrayToString(waitParams, static_cast<size_t>(numSemaphores));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueSignalExternalSemaphoreExt(
         ze_result_t result,
@@ -7601,44 +12042,72 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before signaling
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueSignalExternalSemaphoreExt(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "numSemaphores=";
         oss << loader::to_string(numSemaphores);
-        
         oss << ", ";
         oss << "phSemaphores=";
         oss << loader::to_string(phSemaphores);
-        
         oss << ", ";
         oss << "signalParams=";
         oss << loader::to_string(signalParams);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueSignalExternalSemaphoreExt(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] The command queue handle.
+        uint32_t numSemaphores,                         ///< [in] The number of external semaphores.
+        ze_external_semaphore_ext_handle_t* phSemaphores,   ///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore handles to be signaled by the command queue.
+        ze_external_semaphore_signal_params_ext_t* signalParams,///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore signal parameters.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before signaling; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before signaling
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueSignalExternalSemaphoreExt(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", numSemaphores=";
+        oss << loader::to_string(numSemaphores);
+        oss << ", phSemaphores=";
+        oss << arrayToString(phSemaphores, static_cast<size_t>(numSemaphores));
+        oss << ", signalParams=";
+        oss << arrayToString(signalParams, static_cast<size_t>(numSemaphores));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueWaitExternalSemaphoreExt(
         ze_result_t result,
@@ -7654,38 +12123,31 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before waiting
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueWaitExternalSemaphoreExt(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "numSemaphores=";
         oss << loader::to_string(numSemaphores);
-        
         oss << ", ";
         oss << "phSemaphores=";
         oss << loader::to_string(phSemaphores);
-        
         oss << ", ";
         oss << "waitParams=";
         oss << loader::to_string(waitParams);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -7693,39 +12155,90 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueWaitExternalSemaphoreExt(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] The command queue handle.
+        uint32_t numSemaphores,                         ///< [in] The number of external semaphores.
+        ze_external_semaphore_ext_handle_t* phSemaphores,   ///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore handles to be waited on by the command queue.
+        ze_external_semaphore_wait_params_ext_t* waitParams,///< [in][range(0, numSemaphores)] The array of pointers to external
+                                                        ///< semaphore wait parameters.
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before waiting; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before waiting
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueWaitExternalSemaphoreExt(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", numSemaphores=";
+        oss << loader::to_string(numSemaphores);
+        oss << ", phSemaphores=";
+        oss << arrayToString(phSemaphores, static_cast<size_t>(numSemaphores));
+        oss << ", waitParams=";
+        oss << arrayToString(waitParams, static_cast<size_t>(numSemaphores));
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderCreateExt(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
         const ze_rtas_builder_ext_desc_t* pDescriptor,  ///< [in] pointer to builder descriptor
         ze_rtas_builder_ext_handle_t* phBuilder         ///< [out] handle of builder object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderCreateExt(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "pDescriptor=";
         oss << loader::to_string(pDescriptor);
-        
         oss << ", ";
         oss << "phBuilder=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phBuilder != nullptr) {
             oss << loader::to_string(*phBuilder);
         } else {
-            oss << loader::to_string(phBuilder);
+            oss << loader::to_string(static_cast<const void*>(phBuilder));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderCreateExt(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        const ze_rtas_builder_ext_desc_t* pDescriptor,  ///< [in] pointer to builder descriptor
+        ze_rtas_builder_ext_handle_t* phBuilder         ///< [out] handle of builder object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderCreateExt(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", pDescriptor=";
+        oss << loader::to_string(pDescriptor);
+        oss << ", phBuilder=";
+        oss << loader::to_string(static_cast<const void*>(phBuilder));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderGetBuildPropertiesExt(
         ze_result_t result,
@@ -7733,28 +12246,48 @@ namespace validation_layer
         const ze_rtas_builder_build_op_ext_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
         ze_rtas_builder_ext_properties_t* pProperties   ///< [in,out] query result for builder properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderGetBuildPropertiesExt(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
-        
         oss << ", ";
         oss << "pBuildOpDescriptor=";
         oss << loader::to_string(pBuildOpDescriptor);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderGetBuildPropertiesExt(
+        ze_rtas_builder_ext_handle_t hBuilder,          ///< [in] handle of builder object
+        const ze_rtas_builder_build_op_ext_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
+        ze_rtas_builder_ext_properties_t* pProperties   ///< [in,out] query result for builder properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderGetBuildPropertiesExt(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ", pBuildOpDescriptor=";
+        oss << loader::to_string(pBuildOpDescriptor);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDriverRTASFormatCompatibilityCheckExt(
         ze_result_t result,
@@ -7762,28 +12295,44 @@ namespace validation_layer
         ze_rtas_format_ext_t rtasFormatA,               ///< [in] operand A
         ze_rtas_format_ext_t rtasFormatB                ///< [in] operand B
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDriverRTASFormatCompatibilityCheckExt(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "rtasFormatA=";
         oss << loader::to_string(rtasFormatA);
-        
         oss << ", ";
         oss << "rtasFormatB=";
         oss << loader::to_string(rtasFormatB);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDriverRTASFormatCompatibilityCheckExt(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        ze_rtas_format_ext_t rtasFormatA,               ///< [in] operand A
+        ze_rtas_format_ext_t rtasFormatB                ///< [in] operand B
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDriverRTASFormatCompatibilityCheckExt(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", rtasFormatA=";
+        oss << loader::to_string(rtasFormatA);
+        oss << ", rtasFormatB=";
+        oss << loader::to_string(rtasFormatB);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderBuildExt(
         ze_result_t result,
@@ -7801,61 +12350,98 @@ namespace validation_layer
         size_t* pRtasBufferSizeBytes                    ///< [out][optional] updated acceleration structure size requirement, in
                                                         ///< bytes
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderBuildExt(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
-        
         oss << ", ";
         oss << "pBuildOpDescriptor=";
         oss << loader::to_string(pBuildOpDescriptor);
-        
         oss << ", ";
         oss << "pScratchBuffer=";
         oss << loader::to_string(pScratchBuffer);
-        
         oss << ", ";
         oss << "scratchBufferSizeBytes=";
         oss << loader::to_string(scratchBufferSizeBytes);
-        
         oss << ", ";
         oss << "pRtasBuffer=";
         oss << loader::to_string(pRtasBuffer);
-        
         oss << ", ";
         oss << "rtasBufferSizeBytes=";
         oss << loader::to_string(rtasBufferSizeBytes);
-        
         oss << ", ";
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
-        
         oss << ", ";
         oss << "pBuildUserPtr=";
         oss << loader::to_string(pBuildUserPtr);
-        
         oss << ", ";
         oss << "pBounds=";
-        oss << loader::to_string(pBounds);
-        
+        if (result == ZE_RESULT_SUCCESS && pBounds != nullptr) {
+            oss << loader::to_string(pBounds);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pBounds));
+        }
         oss << ", ";
         oss << "pRtasBufferSizeBytes=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pRtasBufferSizeBytes != nullptr) {
             oss << loader::to_string(*pRtasBufferSizeBytes);
         } else {
-            oss << loader::to_string(pRtasBufferSizeBytes);
+            oss << loader::to_string(static_cast<const void*>(pRtasBufferSizeBytes));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderBuildExt(
+        ze_rtas_builder_ext_handle_t hBuilder,          ///< [in] handle of builder object
+        const ze_rtas_builder_build_op_ext_desc_t* pBuildOpDescriptor,  ///< [in] pointer to build operation descriptor
+        void* pScratchBuffer,                           ///< [in][range(0, `scratchBufferSizeBytes`)] scratch buffer to be used
+                                                        ///< during acceleration structure construction
+        size_t scratchBufferSizeBytes,                  ///< [in] size of scratch buffer, in bytes
+        void* pRtasBuffer,                              ///< [in] pointer to destination buffer
+        size_t rtasBufferSizeBytes,                     ///< [in] destination buffer size, in bytes
+        ze_rtas_parallel_operation_ext_handle_t hParallelOperation, ///< [in][optional] handle to parallel operation object
+        void* pBuildUserPtr,                            ///< [in][optional] pointer passed to callbacks
+        ze_rtas_aabb_ext_t* pBounds,                    ///< [in,out][optional] pointer to destination address for acceleration
+                                                        ///< structure bounds
+        size_t* pRtasBufferSizeBytes                    ///< [out][optional] updated acceleration structure size requirement, in
+                                                        ///< bytes
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderBuildExt(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ", pBuildOpDescriptor=";
+        oss << loader::to_string(pBuildOpDescriptor);
+        oss << ", pScratchBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pScratchBuffer));
+        oss << ", scratchBufferSizeBytes=";
+        oss << loader::to_string(scratchBufferSizeBytes);
+        oss << ", pRtasBuffer=";
+        oss << loader::to_string(static_cast<const void*>(pRtasBuffer));
+        oss << ", rtasBufferSizeBytes=";
+        oss << loader::to_string(rtasBufferSizeBytes);
+        oss << ", hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ", pBuildUserPtr=";
+        oss << loader::to_string(static_cast<const void*>(pBuildUserPtr));
+        oss << ", pBounds=";
+        oss << inputStructHeaderToString(pBounds, 0);
+        oss << ", pRtasBufferSizeBytes=";
+        oss << loader::to_string(static_cast<const void*>(pRtasBufferSizeBytes));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderCommandListAppendCopyExt(
         ze_result_t result,
@@ -7871,38 +12457,31 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderCommandListAppendCopyExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "dstptr=";
         oss << loader::to_string(dstptr);
-        
         oss << ", ";
         oss << "srcptr=";
         oss << loader::to_string(srcptr);
-        
         oss << ", ";
         oss << "size=";
         oss << loader::to_string(size);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -7910,115 +12489,218 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderCommandListAppendCopyExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list
+        void* dstptr,                                   ///< [in] pointer to destination in device memory to copy the ray tracing
+                                                        ///< acceleration structure to
+        const void* srcptr,                             ///< [in] pointer to a valid source ray tracing acceleration structure in
+                                                        ///< host memory to copy from
+        size_t size,                                    ///< [in] size in bytes to copy
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderCommandListAppendCopyExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", dstptr=";
+        oss << loader::to_string(static_cast<const void*>(dstptr));
+        oss << ", srcptr=";
+        oss << loader::to_string(static_cast<const void*>(srcptr));
+        oss << ", size=";
+        oss << loader::to_string(size);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASBuilderDestroyExt(
         ze_result_t result,
         ze_rtas_builder_ext_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASBuilderDestroyExt(";
-        
-        
         oss << "hBuilder=";
         oss << loader::to_string(hBuilder);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASBuilderDestroyExt(
+        ze_rtas_builder_ext_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASBuilderDestroyExt(";
+        oss << "hBuilder=";
+        oss << loader::to_string(hBuilder);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationCreateExt(
         ze_result_t result,
         ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
         ze_rtas_parallel_operation_ext_handle_t* phParallelOperation///< [out] handle of parallel operation object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationCreateExt(";
-        
-        
         oss << "hDriver=";
         oss << loader::to_string(hDriver);
-        
         oss << ", ";
         oss << "phParallelOperation=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phParallelOperation != nullptr) {
             oss << loader::to_string(*phParallelOperation);
         } else {
-            oss << loader::to_string(phParallelOperation);
+            oss << loader::to_string(static_cast<const void*>(phParallelOperation));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationCreateExt(
+        ze_driver_handle_t hDriver,                     ///< [in] handle of driver object
+        ze_rtas_parallel_operation_ext_handle_t* phParallelOperation///< [out] handle of parallel operation object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationCreateExt(";
+        oss << "hDriver=";
+        oss << loader::to_string(hDriver);
+        oss << ", phParallelOperation=";
+        oss << loader::to_string(static_cast<const void*>(phParallelOperation));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationGetPropertiesExt(
         ze_result_t result,
         ze_rtas_parallel_operation_ext_handle_t hParallelOperation, ///< [in] handle of parallel operation object
         ze_rtas_parallel_operation_ext_properties_t* pProperties///< [in,out] query result for parallel operation properties
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationGetPropertiesExt(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationGetPropertiesExt(
+        ze_rtas_parallel_operation_ext_handle_t hParallelOperation, ///< [in] handle of parallel operation object
+        ze_rtas_parallel_operation_ext_properties_t* pProperties///< [in,out] query result for parallel operation properties
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationGetPropertiesExt(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationJoinExt(
         ze_result_t result,
         ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in] handle of parallel operation object
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationJoinExt(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationJoinExt(
+        ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in] handle of parallel operation object
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationJoinExt(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeRTASParallelOperationDestroyExt(
         ze_result_t result,
         ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeRTASParallelOperationDestroyExt(";
-        
-        
         oss << "hParallelOperation=";
         oss << loader::to_string(hParallelOperation);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeRTASParallelOperationDestroyExt(
+        ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeRTASParallelOperationDestroyExt(";
+        oss << "hParallelOperation=";
+        oss << loader::to_string(hParallelOperation);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetVectorWidthPropertiesExt(
         ze_result_t result,
@@ -8032,29 +12714,66 @@ namespace validation_layer
         ze_device_vector_width_properties_ext_t* pVectorWidthProperties ///< [in,out][optional][range(0, *pCount)] array of vector width properties.
                                                         ///< if count is less than the number of properties available, then the
                                                         ///< driver will return only the number requested.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetVectorWidthPropertiesExt(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pVectorWidthProperties=";
-        oss << loader::to_string(pVectorWidthProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pVectorWidthProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pVectorWidthProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pVectorWidthProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetVectorWidthPropertiesExt(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of vector width properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of vector width properties available.
+                                                        ///< if count is greater than the number of vector width properties
+                                                        ///< available, then the driver shall update the value with the correct
+                                                        ///< number of vector width properties available.
+        ze_device_vector_width_properties_ext_t* pVectorWidthProperties ///< [in,out][optional][range(0, *pCount)] array of vector width properties.
+                                                        ///< if count is less than the number of properties available, then the
+                                                        ///< driver will return only the number requested.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetVectorWidthPropertiesExt(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pVectorWidthProperties=";
+        oss << loader::to_string(static_cast<const void*>(pVectorWidthProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeKernelGetAllocationPropertiesExp(
         ze_result_t result,
@@ -8069,29 +12788,67 @@ namespace validation_layer
                                                         ///< if count is less than the number of kernel allocation properties
                                                         ///< available, then driver shall only retrieve that number of kernel
                                                         ///< allocation properties.
+        , size_t pCountCapacity = SIZE_MAX   ///< pCount on input, saved before the driver call
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeKernelGetAllocationPropertiesExp(";
-        
-        
         oss << "hKernel=";
         oss << loader::to_string(hKernel);
-        
         oss << ", ";
         oss << "pCount=";
-        oss << loader::to_string(pCount);
-        
+        if (result == ZE_RESULT_SUCCESS && pCount != nullptr) {
+            oss << loader::to_string(pCount);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pCount));
+        }
         oss << ", ";
         oss << "pAllocationProperties=";
-        oss << loader::to_string(pAllocationProperties);
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ZE_RESULT_SUCCESS && pAllocationProperties != nullptr && pCount != nullptr) {
+            oss << arrayToString(pAllocationProperties, (std::min)(static_cast<size_t>(*pCount), pCountCapacity));
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pAllocationProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeKernelGetAllocationPropertiesExp(
+        ze_kernel_handle_t hKernel,                     ///< [in] Kernel handle.
+        uint32_t* pCount,                               ///< [in,out] pointer to the number of kernel allocation properties.
+                                                        ///< if count is zero, then the driver shall update the value with the
+                                                        ///< total number of kernel allocation properties available.
+                                                        ///< if count is greater than the number of kernel allocation properties
+                                                        ///< available, then the driver shall update the value with the correct
+                                                        ///< number of kernel allocation properties.
+        ze_kernel_allocation_exp_properties_t* pAllocationProperties///< [in,out][optional][range(0, *pCount)] array of kernel allocation properties.
+                                                        ///< if count is less than the number of kernel allocation properties
+                                                        ///< available, then driver shall only retrieve that number of kernel
+                                                        ///< allocation properties.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeKernelGetAllocationPropertiesExp(";
+        oss << "hKernel=";
+        oss << loader::to_string(hKernel);
+        oss << ", pCount=";
+        if (pCount != nullptr) {
+            oss << loader::to_string(*pCount);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pAllocationProperties=";
+        oss << loader::to_string(static_cast<const void*>(pAllocationProperties));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeMemGetIpcHandleWithProperties(
         ze_result_t result,
@@ -8100,37 +12857,55 @@ namespace validation_layer
         void* pNext,                                    ///< [in][optional] Pointer to extension-specific structure.
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeMemGetIpcHandleWithProperties(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "ptr=";
         oss << loader::to_string(ptr);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "pIpcHandle=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIpcHandle != nullptr) {
             oss << loader::to_string(*pIpcHandle);
         } else {
-            oss << loader::to_string(pIpcHandle);
+            oss << loader::to_string(static_cast<const void*>(pIpcHandle));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeMemGetIpcHandleWithProperties(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context object
+        const void* ptr,                                ///< [in] pointer to the device memory allocation
+        void* pNext,                                    ///< [in][optional] Pointer to extension-specific structure.
+        ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeMemGetIpcHandleWithProperties(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", ptr=";
+        oss << loader::to_string(static_cast<const void*>(ptr));
+        oss << ", pNext=";
+        oss << loader::to_string(static_cast<const void*>(pNext));
+        oss << ", pIpcHandle=";
+        oss << loader::to_string(static_cast<const void*>(pIpcHandle));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphCreateExt(
         ze_result_t result,
@@ -8139,33 +12914,50 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         ze_graph_handle_t* phGraph                      ///< [out] pointer to handle of the graph object created
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphCreateExt(";
-        
-        
         oss << "hContext=";
         oss << loader::to_string(hContext);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "phGraph=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phGraph != nullptr) {
             oss << loader::to_string(*phGraph);
         } else {
-            oss << loader::to_string(phGraph);
+            oss << loader::to_string(static_cast<const void*>(phGraph));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphCreateExt(
+        ze_context_handle_t hContext,                   ///< [in] handle of the context
+        const void* pNext,                              ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+        ze_graph_handle_t* phGraph                      ///< [out] pointer to handle of the graph object created
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphCreateExt(";
+        oss << "hContext=";
+        oss << loader::to_string(hContext);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", phGraph=";
+        oss << loader::to_string(static_cast<const void*>(phGraph));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListBeginGraphCaptureExt(
         ze_result_t result,
@@ -8173,24 +12965,39 @@ namespace validation_layer
         const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
                                                         ///< structure (i.e. contains stype and pNext)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListBeginGraphCaptureExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListBeginGraphCaptureExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list to start capture on
+        const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListBeginGraphCaptureExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListBeginCaptureIntoGraphExt(
         ze_result_t result,
@@ -8199,22 +13006,19 @@ namespace validation_layer
         const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
                                                         ///< structure (i.e. contains stype and pNext)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListBeginCaptureIntoGraphExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
@@ -8222,24 +13026,56 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListBeginCaptureIntoGraphExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list to start capture on
+        ze_graph_handle_t hGraph,                       ///< [in] handle of the graph to capture into
+        const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListBeginCaptureIntoGraphExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListIsGraphCaptureEnabledExt(
         ze_result_t result,
         ze_command_list_handle_t hCommandList           ///< [in] handle of the command list
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListIsGraphCaptureEnabledExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListIsGraphCaptureEnabledExt(
+        ze_command_list_handle_t hCommandList           ///< [in] handle of the command list
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListIsGraphCaptureEnabledExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListEndGraphCaptureExt(
         ze_result_t result,
@@ -8248,62 +13084,93 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         ze_graph_handle_t* phGraph                      ///< [out] pointer to the captured graph handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListEndGraphCaptureExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "phGraph=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phGraph != nullptr) {
             oss << loader::to_string(*phGraph);
         } else {
-            oss << loader::to_string(phGraph);
+            oss << loader::to_string(static_cast<const void*>(phGraph));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListEndGraphCaptureExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list to end capture on
+        const void* pNext,                              ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+        ze_graph_handle_t* phGraph                      ///< [out] pointer to the captured graph handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListEndGraphCaptureExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", phGraph=";
+        oss << loader::to_string(static_cast<const void*>(phGraph));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetGraphExt(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list that is in capture mode
         ze_graph_handle_t* phGraph                      ///< [out] pointer to the graph handle associated with the command list
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetGraphExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "phGraph=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phGraph != nullptr) {
             oss << loader::to_string(*phGraph);
         } else {
-            oss << loader::to_string(phGraph);
+            oss << loader::to_string(static_cast<const void*>(phGraph));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetGraphExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list that is in capture mode
+        ze_graph_handle_t* phGraph                      ///< [out] pointer to the graph handle associated with the command list
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetGraphExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", phGraph=";
+        oss << loader::to_string(static_cast<const void*>(phGraph));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphGetPrimaryCommandListExt(
         ze_result_t result,
@@ -8311,29 +13178,44 @@ namespace validation_layer
         ze_command_list_handle_t* phCommandList         ///< [out] pointer to the primary command list handle associated with the
                                                         ///< graph
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphGetPrimaryCommandListExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "phCommandList=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phCommandList != nullptr) {
             oss << loader::to_string(*phCommandList);
         } else {
-            oss << loader::to_string(phCommandList);
+            oss << loader::to_string(static_cast<const void*>(phCommandList));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphGetPrimaryCommandListExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle of the graph
+        ze_command_list_handle_t* phCommandList         ///< [out] pointer to the primary command list handle associated with the
+                                                        ///< graph
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphGetPrimaryCommandListExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", phCommandList=";
+        oss << loader::to_string(static_cast<const void*>(phCommandList));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphSetDestructionCallbackExt(
         ze_result_t result,
@@ -8343,32 +13225,51 @@ namespace validation_layer
         const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
                                                         ///< structure (i.e. contains stype and pNext)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphSetDestructionCallbackExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pfnCallback=";
         oss << loader::to_string(pfnCallback);
-        
         oss << ", ";
         oss << "pUserData=";
         oss << loader::to_string(pUserData);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphSetDestructionCallbackExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle of the graph
+        zex_mem_graph_free_callback_fn_t pfnCallback,   ///< [in] callback function to invoke when the graph is destroyed
+        void* pUserData,                                ///< [in][optional] user data to pass to the callback
+        const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphSetDestructionCallbackExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pfnCallback=";
+        oss << loader::to_string(pfnCallback);
+        oss << ", pUserData=";
+        oss << loader::to_string(static_cast<const void*>(pUserData));
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphInstantiateExt(
         ze_result_t result,
@@ -8377,33 +13278,50 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         ze_executable_graph_handle_t* phExecutableGraph ///< [out] pointer to handle of the executable graph
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphInstantiateExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "phExecutableGraph=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phExecutableGraph != nullptr) {
             oss << loader::to_string(*phExecutableGraph);
         } else {
-            oss << loader::to_string(phExecutableGraph);
+            oss << loader::to_string(static_cast<const void*>(phExecutableGraph));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphInstantiateExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle of the recorded graph
+        const void* pNext,                              ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+        ze_executable_graph_handle_t* phExecutableGraph ///< [out] pointer to handle of the executable graph
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphInstantiateExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", phExecutableGraph=";
+        oss << loader::to_string(static_cast<const void*>(phExecutableGraph));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendGraphExt(
         ze_result_t result,
@@ -8417,34 +13335,28 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendGraphExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -8452,53 +13364,110 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendGraphExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list to execute the graph on
+        ze_executable_graph_handle_t hGraph,            ///< [in] handle of the executable graph
+        const void* pNext,                              ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] number of events to wait on before launching; must be 0
+                                                        ///< if `nullptr == phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendGraphExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeExecutableGraphGetSourceGraphExt(
         ze_result_t result,
         ze_executable_graph_handle_t hGraph,            ///< [in] handle of the executable graph
         ze_graph_handle_t* phSourceGraph                ///< [out] pointer to the source recorded graph handle
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeExecutableGraphGetSourceGraphExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "phSourceGraph=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && phSourceGraph != nullptr) {
             oss << loader::to_string(*phSourceGraph);
         } else {
-            oss << loader::to_string(phSourceGraph);
+            oss << loader::to_string(static_cast<const void*>(phSourceGraph));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeExecutableGraphGetSourceGraphExt(
+        ze_executable_graph_handle_t hGraph,            ///< [in] handle of the executable graph
+        ze_graph_handle_t* phSourceGraph                ///< [out] pointer to the source recorded graph handle
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeExecutableGraphGetSourceGraphExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", phSourceGraph=";
+        oss << loader::to_string(static_cast<const void*>(phSourceGraph));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphIsEmptyExt(
         ze_result_t result,
         ze_graph_handle_t hGraph                        ///< [in] handle of the graph
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphIsEmptyExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphIsEmptyExt(
+        ze_graph_handle_t hGraph                        ///< [in] handle of the graph
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphIsEmptyExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphDumpContentsExt(
         ze_result_t result,
@@ -8507,22 +13476,19 @@ namespace validation_layer
         const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
                                                         ///< structure (i.e. contains stype and pNext)
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphDumpContentsExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "filePath=";
         oss << loader::to_string(filePath);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
@@ -8530,110 +13496,192 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphDumpContentsExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle of the graph
+        const char* filePath,                           ///< [in] path where the DOT file is written
+        const void* pNext                               ///< [in][optional] must be null or a pointer to an extension-specific
+                                                        ///< structure (i.e. contains stype and pNext)
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphDumpContentsExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", filePath=";
+        oss << loader::to_string(filePath);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeExecutableGraphDestroyExt(
         ze_result_t result,
         ze_executable_graph_handle_t hGraph             ///< [in][release] handle of the executable graph to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeExecutableGraphDestroyExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeExecutableGraphDestroyExt(
+        ze_executable_graph_handle_t hGraph             ///< [in][release] handle of the executable graph to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeExecutableGraphDestroyExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphDestroyExt(
         ze_result_t result,
         ze_graph_handle_t hGraph                        ///< [in][release] handle of the graph to destroy
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphDestroyExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphDestroyExt(
+        ze_graph_handle_t hGraph                        ///< [in][release] handle of the graph to destroy
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphDestroyExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphPauseCaptureExt(
         ze_result_t result,
         ze_graph_handle_t hGraph                        ///< [in] handle to the graph to pause capture
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphPauseCaptureExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphPauseCaptureExt(
+        ze_graph_handle_t hGraph                        ///< [in] handle to the graph to pause capture
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphPauseCaptureExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphResumeCaptureExt(
         ze_result_t result,
         ze_graph_handle_t hGraph                        ///< [in] handle to the graph to resume capture
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphResumeCaptureExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphResumeCaptureExt(
+        ze_graph_handle_t hGraph                        ///< [in] handle to the graph to resume capture
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphResumeCaptureExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphGetIdExt(
         ze_result_t result,
         ze_graph_handle_t hGraph,                       ///< [in] handle to the graph
         uint64_t* pGraphId                              ///< [out] pointer to the memory where the graph ID will be written
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphGetIdExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pGraphId=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pGraphId != nullptr) {
             oss << loader::to_string(*pGraphId);
         } else {
-            oss << loader::to_string(pGraphId);
+            oss << loader::to_string(static_cast<const void*>(pGraphId));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphGetIdExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle to the graph
+        uint64_t* pGraphId                              ///< [out] pointer to the memory where the graph ID will be written
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphGetIdExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pGraphId=";
+        oss << loader::to_string(static_cast<const void*>(pGraphId));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListAppendHostFunction(
         ze_result_t result,
@@ -8649,38 +13697,31 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListAppendHostFunction(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pfnHostFunction=";
         oss << loader::to_string(pfnHostFunction);
-        
         oss << ", ";
         oss << "pUserData=";
         oss << loader::to_string(pUserData);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
@@ -8688,29 +13729,78 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListAppendHostFunction(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_host_function_callback_t pfnHostFunction,    ///< [in] host function to call, expected to be lightweight and
+                                                        ///< non-blocking
+        void* pUserData,                                ///< [in][optional] user specific data that would be passed to function;
+                                                        ///< neither the runtime nor the device will dereference it
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        ze_event_handle_t hSignalEvent,                 ///< [in][optional] handle of the event to signal on completion
+        uint32_t numWaitEvents,                         ///< [in][optional] count of phWaitEvents; must be 0 if `nullptr ==
+                                                        ///< phWaitEvents`
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListAppendHostFunction(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pfnHostFunction=";
+        oss << loader::to_string(pfnHostFunction);
+        oss << ", pUserData=";
+        oss << loader::to_string(static_cast<const void*>(pUserData));
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueSetPriorityExt(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
         ze_command_queue_priority_t priority            ///< [in] priority to set for the command queue
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueSetPriorityExt(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "priority=";
         oss << loader::to_string(priority);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueSetPriorityExt(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        ze_command_queue_priority_t priority            ///< [in] priority to set for the command queue
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueSetPriorityExt(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", priority=";
+        oss << loader::to_string(priority);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetCompilerInfo(
         ze_result_t result,
@@ -8725,36 +13815,73 @@ namespace validation_layer
         void* pData                                     ///< [in,out][optional][range(0, *pSize)] pointer to the result buffer.
                                                         ///< If pData is nullptr, then only the required size is returned in pSize.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetCompilerInfo(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "paramName=";
         oss << loader::to_string(paramName);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "pSize=";
-        oss << loader::to_string(pSize);
-        
+        if (result == ZE_RESULT_SUCCESS && pSize != nullptr) {
+            oss << loader::to_string(pSize);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pSize));
+        }
         oss << ", ";
         oss << "pData=";
-        oss << loader::to_string(pData);
+        if (result == ZE_RESULT_SUCCESS && pData != nullptr) {
+            oss << loader::to_string(pData);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pData));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetCompilerInfo(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_compiler_info_t paramName,            ///< [in] compiler-info to return
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        size_t* pSize,                                  ///< [in,out] pointer to the size in bytes of the result.
+                                                        ///< If size is zero, then the driver shall update the value with the total
+                                                        ///< size in bytes needed.
+                                                        ///< If size is less than the total size needed, then the driver shall
+                                                        ///< update the value with the required size and shall not write to pData.
+        void* pData                                     ///< [in,out][optional][range(0, *pSize)] pointer to the result buffer.
+                                                        ///< If pData is nullptr, then only the required size is returned in pSize.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetCompilerInfo(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", paramName=";
+        oss << loader::to_string(paramName);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", pSize=";
+        if (pSize != nullptr) {
+            oss << loader::to_string(*pSize);
+        } else {
+            oss << "nullptr";
+        }
+        oss << ", pData=";
+        oss << loader::to_string(static_cast<const void*>(pData));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeDeviceGetCompilerInfoSupported(
         ze_result_t result,
@@ -8770,63 +13897,88 @@ namespace validation_layer
         ze_bool_t* pSupported                           ///< [out] on success, set to true if the element (and value, when
                                                         ///< provided) is supported by the device compiler, false otherwise
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeDeviceGetCompilerInfoSupported(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
-        
         oss << ", ";
         oss << "paramName=";
         oss << loader::to_string(paramName);
-        
         oss << ", ";
         oss << "pNext=";
         oss << loader::to_string(pNext);
-        
         oss << ", ";
         oss << "pElement=";
         oss << loader::to_string(pElement);
-        
         oss << ", ";
         oss << "pValue=";
         oss << loader::to_string(pValue);
-        
         oss << ", ";
         oss << "pSupported=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pSupported != nullptr) {
-            oss << loader::to_string(*pSupported);
+            oss << loader::to_string_bool(*pSupported);
         } else {
-            oss << loader::to_string(pSupported);
+            oss << loader::to_string(static_cast<const void*>(pSupported));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeDeviceGetCompilerInfoSupported(
+        ze_device_handle_t hDevice,                     ///< [in] handle of the device
+        ze_device_compiler_info_t paramName,            ///< [in] compiler-info category the queried element belongs to
+        const void* pNext,                              ///< [in][optional] additional extensions passed to the function
+        const void* pElement,                           ///< [in] element whose support is being checked; its type is determined by
+                                                        ///< paramName
+        const char* pValue,                             ///< [in][optional] for the option categories, a null-terminated value to
+                                                        ///< check together with the option named by pElement.
+                                                        ///< When nullptr, only the element itself is checked. Ignored for
+                                                        ///< non-option categories.
+        ze_bool_t* pSupported                           ///< [out] on success, set to true if the element (and value, when
+                                                        ///< provided) is supported by the device compiler, false otherwise
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeDeviceGetCompilerInfoSupported(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ", paramName=";
+        oss << loader::to_string(paramName);
+        oss << ", pNext=";
+        oss << loader::ze_pnext_to_string(pNext, 0);
+        oss << ", pElement=";
+        oss << loader::to_string(static_cast<const void*>(pElement));
+        oss << ", pValue=";
+        oss << loader::to_string(pValue);
+        oss << ", pSupported=";
+        oss << loader::to_string(static_cast<const void*>(pSupported));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueSetQosExt(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
         const ze_command_queue_qos_ext_desc_t* desc     ///< [in] pointer to QoS descriptor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueSetQosExt(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
@@ -8834,47 +13986,79 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueSetQosExt(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        const ze_command_queue_qos_ext_desc_t* desc     ///< [in] pointer to QoS descriptor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueSetQosExt(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandQueueGetQosExt(
         ze_result_t result,
         ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
         ze_command_queue_qos_ext_properties_t* pProperties  ///< [in,out] query result for QoS properties of the command queue
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandQueueGetQosExt(";
-        
-        
         oss << "hCommandQueue=";
         oss << loader::to_string(hCommandQueue);
-        
         oss << ", ";
         oss << "pProperties=";
-        oss << loader::to_string(pProperties);
+        if (result == ZE_RESULT_SUCCESS && pProperties != nullptr) {
+            oss << loader::to_string(pProperties);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(pProperties));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandQueueGetQosExt(
+        ze_command_queue_handle_t hCommandQueue,        ///< [in] handle of the command queue
+        ze_command_queue_qos_ext_properties_t* pProperties  ///< [in,out] query result for QoS properties of the command queue
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandQueueGetQosExt(";
+        oss << "hCommandQueue=";
+        oss << loader::to_string(hCommandQueue);
+        oss << ", pProperties=";
+        oss << inputStructHeaderToString(pProperties, 0);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListVisitExt(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of command list to visit
         const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListVisitExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pDesc=";
         oss << loader::to_string(pDesc);
@@ -8882,29 +14066,59 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListVisitExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of command list to visit
+        const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListVisitExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pDesc=";
+        oss << loader::to_string(pDesc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeGraphVisitExt(
         ze_result_t result,
         ze_graph_handle_t hGraph,                       ///< [in] handle of graph to visit
         const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeGraphVisitExt(";
-        
-        
         oss << "hGraph=";
         oss << loader::to_string(hGraph);
-        
         oss << ", ";
         oss << "pDesc=";
         oss << loader::to_string(pDesc);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeGraphVisitExt(
+        ze_graph_handle_t hGraph,                       ///< [in] handle of graph to visit
+        const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeGraphVisitExt(";
+        oss << "hGraph=";
+        oss << loader::to_string(hGraph);
+        oss << ", pDesc=";
+        oss << loader::to_string(pDesc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetNextCommandIdExt(
         ze_result_t result,
@@ -8912,33 +14126,49 @@ namespace validation_layer
         const ze_mutable_command_id_ext_desc_t* desc,   ///< [in] pointer to mutable command identifier descriptor
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetNextCommandIdExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
-        
         oss << ", ";
         oss << "pCommandId=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pCommandId != nullptr) {
             oss << loader::to_string(*pCommandId);
         } else {
-            oss << loader::to_string(pCommandId);
+            oss << loader::to_string(static_cast<const void*>(pCommandId));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetNextCommandIdExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_command_id_ext_desc_t* desc,   ///< [in] pointer to mutable command identifier descriptor
+        uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetNextCommandIdExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", pCommandId=";
+        oss << loader::to_string(static_cast<const void*>(pCommandId));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListGetNextCommandIdWithKernelsExt(
         ze_result_t result,
@@ -8950,46 +14180,68 @@ namespace validation_layer
                                                         ///< call
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListGetNextCommandIdWithKernelsExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && desc != nullptr) {
             oss << loader::to_string(*desc);
         } else {
-            oss << loader::to_string(desc);
+            oss << loader::to_string(static_cast<const void*>(desc));
         }
-        
         oss << ", ";
         oss << "numKernels=";
         oss << loader::to_string(numKernels);
-        
         oss << ", ";
         oss << "phKernels=";
         oss << loader::to_string(phKernels);
-        
         oss << ", ";
         oss << "pCommandId=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pCommandId != nullptr) {
             oss << loader::to_string(*pCommandId);
         } else {
-            oss << loader::to_string(pCommandId);
+            oss << loader::to_string(static_cast<const void*>(pCommandId));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListGetNextCommandIdWithKernelsExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_command_id_ext_desc_t* desc,   ///< [in][out] pointer to mutable command identifier descriptor
+        uint32_t numKernels,                            ///< [in][optional] number of entries on phKernels list
+        ze_kernel_handle_t* phKernels,                  ///< [in][optional][range(0, numKernels)] list of kernels that user can
+                                                        ///< switch between using ::zeCommandListUpdateMutableCommandKernelsExt
+                                                        ///< call
+        uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListGetNextCommandIdWithKernelsExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ", numKernels=";
+        oss << loader::to_string(numKernels);
+        oss << ", phKernels=";
+        oss << arrayToString(phKernels, static_cast<size_t>(numKernels));
+        oss << ", pCommandId=";
+        oss << loader::to_string(static_cast<const void*>(pCommandId));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandsExt(
         ze_result_t result,
@@ -8997,18 +14249,16 @@ namespace validation_layer
         const ze_mutable_commands_ext_desc_t* desc      ///< [in] pointer to mutable commands descriptor; multiple descriptors may
                                                         ///< be chained via `pNext` member
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandsExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "desc=";
         oss << loader::to_string(desc);
@@ -9016,35 +14266,67 @@ namespace validation_layer
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandsExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        const ze_mutable_commands_ext_desc_t* desc      ///< [in] pointer to mutable commands descriptor; multiple descriptors may
+                                                        ///< be chained via `pNext` member
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandsExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", desc=";
+        oss << loader::to_string(desc);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListIsMutableExt(
         ze_result_t result,
         ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
         ze_bool_t* pIsMutable                           ///< [out] pointer bool determining whether command list was created with
                                                         ///< mutable extension
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListIsMutableExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "pIsMutable=";
         // Dereference output parameter if not null and result is success
         if (result == ZE_RESULT_SUCCESS && pIsMutable != nullptr) {
-            oss << loader::to_string(*pIsMutable);
+            oss << loader::to_string_bool(*pIsMutable);
         } else {
-            oss << loader::to_string(pIsMutable);
+            oss << loader::to_string(static_cast<const void*>(pIsMutable));
         }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListIsMutableExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        ze_bool_t* pIsMutable                           ///< [out] pointer bool determining whether command list was created with
+                                                        ///< mutable extension
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListIsMutableExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", pIsMutable=";
+        oss << loader::to_string(static_cast<const void*>(pIsMutable));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandSignalEventExt(
         ze_result_t result,
@@ -9052,28 +14334,44 @@ namespace validation_layer
         uint64_t commandId,                             ///< [in] command identifier
         ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandSignalEventExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "commandId=";
         oss << loader::to_string(commandId);
-        
         oss << ", ";
         oss << "hSignalEvent=";
         oss << loader::to_string(hSignalEvent);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandSignalEventExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint64_t commandId,                             ///< [in] command identifier
+        ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandSignalEventExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", commandId=";
+        oss << loader::to_string(commandId);
+        oss << ", hSignalEvent=";
+        oss << loader::to_string(hSignalEvent);
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandWaitEventsExt(
         ze_result_t result,
@@ -9083,32 +14381,51 @@ namespace validation_layer
         ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
                                                         ///< on before launching
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandWaitEventsExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "commandId=";
         oss << loader::to_string(commandId);
-        
         oss << ", ";
         oss << "numWaitEvents=";
         oss << loader::to_string(numWaitEvents);
-        
         oss << ", ";
         oss << "phWaitEvents=";
         oss << loader::to_string(phWaitEvents);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandWaitEventsExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint64_t commandId,                             ///< [in] command identifier
+        uint32_t numWaitEvents,                         ///< [in][optional] the number of wait events
+        ze_event_handle_t* phWaitEvents                 ///< [in][optional][range(0, numWaitEvents)] handle of the events to wait
+                                                        ///< on before launching
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandWaitEventsExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", commandId=";
+        oss << loader::to_string(commandId);
+        oss << ", numWaitEvents=";
+        oss << loader::to_string(numWaitEvents);
+        oss << ", phWaitEvents=";
+        oss << arrayToString(phWaitEvents, static_cast<size_t>(numWaitEvents));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zeCommandListUpdateMutableCommandKernelsExt(
         ze_result_t result,
@@ -9118,32 +14435,51 @@ namespace validation_layer
         ze_kernel_handle_t* phKernels                   ///< [in][range(0, numKernels)] handle of the kernel for a command
                                                         ///< identifier to switch to
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zeCommandListUpdateMutableCommandKernelsExt(";
-        
-        
         oss << "hCommandList=";
         oss << loader::to_string(hCommandList);
-        
         oss << ", ";
         oss << "numKernels=";
         oss << loader::to_string(numKernels);
-        
         oss << ", ";
         oss << "pCommandId=";
         oss << loader::to_string(pCommandId);
-        
         oss << ", ";
         oss << "phKernels=";
         oss << loader::to_string(phKernels);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zeCommandListUpdateMutableCommandKernelsExt(
+        ze_command_list_handle_t hCommandList,          ///< [in] handle of the command list
+        uint32_t numKernels,                            ///< [in] the number of kernels to update
+        uint64_t* pCommandId,                           ///< [in][range(0, numKernels)] command identifier
+        ze_kernel_handle_t* phKernels                   ///< [in][range(0, numKernels)] handle of the kernel for a command
+                                                        ///< identifier to switch to
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zeCommandListUpdateMutableCommandKernelsExt(";
+        oss << "hCommandList=";
+        oss << loader::to_string(hCommandList);
+        oss << ", numKernels=";
+        oss << loader::to_string(numKernels);
+        oss << ", pCommandId=";
+        oss << arrayToString(pCommandId, static_cast<size_t>(numKernels));
+        oss << ", phKernels=";
+        oss << arrayToString(phKernels, static_cast<size_t>(numKernels));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
     // Special function for zexCounterBasedEventCreate2
     VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zexCounterBasedEventCreate2(
@@ -9153,8 +14489,9 @@ namespace validation_layer
         const void* desc,
         ze_event_handle_t* phEvent
     ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
@@ -9183,7 +14520,11 @@ namespace validation_layer
                                                         ///< must be 0 (default) or a combination of ::ze_init_flag_t.
         )
     {
-        context.logger->log_trace("zeInit(flags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeInit(flags);
+        } else {
+            context.logger->log_trace("zeInit(flags)");
+        }
 
         auto pfnInit = context.zeDdiTable.Global.pfnInit;
 
@@ -9231,7 +14572,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of drivers.
         )
     {
-        context.logger->log_trace("zeDriverGet(pCount, phDrivers)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGet(pCount, phDrivers);
+        } else {
+            context.logger->log_trace("zeDriverGet(pCount, phDrivers)");
+        }
 
         auto pfnGet = context.zeDdiTable.Driver.pfnGet;
 
@@ -9255,6 +14600,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDriverGet(result, pCount, phDrivers);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGet( pCount, phDrivers );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9272,7 +14619,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeDriverGet(driver_result, pCount, phDrivers);
+        return logAndPropagateResult_zeDriverGet(driver_result, pCount, phDrivers, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -9291,7 +14638,11 @@ namespace validation_layer
                                                         ///< including ::ze_init_driver_type_flag_t combinations.
         )
     {
-        context.logger->log_trace("zeInitDrivers(pCount, phDrivers, desc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeInitDrivers(pCount, phDrivers, desc);
+        } else {
+            context.logger->log_trace("zeInitDrivers(pCount, phDrivers, desc)");
+        }
 
         auto pfnInitDrivers = context.zeDdiTable.Global.pfnInitDrivers;
 
@@ -9315,6 +14666,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeInitDrivers(result, pCount, phDrivers, desc);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnInitDrivers( pCount, phDrivers, desc );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9332,7 +14685,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeInitDrivers(driver_result, pCount, phDrivers, desc);
+        return logAndPropagateResult_zeInitDrivers(driver_result, pCount, phDrivers, desc, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -9343,7 +14696,11 @@ namespace validation_layer
         ze_api_version_t* version                       ///< [out] api version
         )
     {
-        context.logger->log_trace("zeDriverGetApiVersion(hDriver, version)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetApiVersion(hDriver, version);
+        } else {
+            context.logger->log_trace("zeDriverGetApiVersion(hDriver, version)");
+        }
 
         auto pfnGetApiVersion = context.zeDdiTable.Driver.pfnGetApiVersion;
 
@@ -9385,7 +14742,11 @@ namespace validation_layer
         ze_driver_properties_t* pDriverProperties       ///< [in,out] query result for driver properties
         )
     {
-        context.logger->log_trace("zeDriverGetProperties(hDriver, pDriverProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetProperties(hDriver, pDriverProperties);
+        } else {
+            context.logger->log_trace("zeDriverGetProperties(hDriver, pDriverProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.Driver.pfnGetProperties;
 
@@ -9427,7 +14788,11 @@ namespace validation_layer
         ze_driver_ipc_properties_t* pIpcProperties      ///< [in,out] query result for IPC properties
         )
     {
-        context.logger->log_trace("zeDriverGetIpcProperties(hDriver, pIpcProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetIpcProperties(hDriver, pIpcProperties);
+        } else {
+            context.logger->log_trace("zeDriverGetIpcProperties(hDriver, pIpcProperties)");
+        }
 
         auto pfnGetIpcProperties = context.zeDdiTable.Driver.pfnGetIpcProperties;
 
@@ -9478,7 +14843,11 @@ namespace validation_layer
                                                         ///< then driver shall only retrieve that number of extension properties.
         )
     {
-        context.logger->log_trace("zeDriverGetExtensionProperties(hDriver, pCount, pExtensionProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetExtensionProperties(hDriver, pCount, pExtensionProperties);
+        } else {
+            context.logger->log_trace("zeDriverGetExtensionProperties(hDriver, pCount, pExtensionProperties)");
+        }
 
         auto pfnGetExtensionProperties = context.zeDdiTable.Driver.pfnGetExtensionProperties;
 
@@ -9502,6 +14871,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDriverGetExtensionProperties(result, hDriver, pCount, pExtensionProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetExtensionProperties( hDriver, pCount, pExtensionProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9509,7 +14880,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDriverGetExtensionProperties(result, hDriver, pCount, pExtensionProperties);
         }
 
-        return logAndPropagateResult_zeDriverGetExtensionProperties(driver_result, hDriver, pCount, pExtensionProperties);
+        return logAndPropagateResult_zeDriverGetExtensionProperties(driver_result, hDriver, pCount, pExtensionProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -9521,7 +14892,11 @@ namespace validation_layer
         void** ppFunctionAddress                        ///< [out] pointer to function pointer
         )
     {
-        context.logger->log_trace("zeDriverGetExtensionFunctionAddress(hDriver, name, ppFunctionAddress)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetExtensionFunctionAddress(hDriver, name, ppFunctionAddress);
+        } else {
+            context.logger->log_trace("zeDriverGetExtensionFunctionAddress(hDriver, name, ppFunctionAddress)");
+        }
 
         auto pfnGetExtensionFunctionAddress = context.zeDdiTable.Driver.pfnGetExtensionFunctionAddress;
 
@@ -9573,7 +14948,11 @@ namespace validation_layer
                                                         ///< cause of error.
         )
     {
-        context.logger->log_trace("zeDriverGetLastErrorDescription(hDriver, ppString)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetLastErrorDescription(hDriver, ppString);
+        } else {
+            context.logger->log_trace("zeDriverGetLastErrorDescription(hDriver, ppString)");
+        }
 
         auto pfnGetLastErrorDescription = context.zeDdiTable.Driver.pfnGetLastErrorDescription;
 
@@ -9614,7 +14993,11 @@ namespace validation_layer
         ze_driver_handle_t hDriver                      ///< [in] handle of the driver instance
         )
     {
-        context.logger->log_trace("zeDriverGetDefaultContext(hDriver)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverGetDefaultContext(hDriver);
+        } else {
+            context.logger->log_trace("zeDriverGetDefaultContext(hDriver)");
+        }
 
         auto pfnGetDefaultContext = context.zeDdiTable.Driver.pfnGetDefaultContext;
 
@@ -9663,7 +15046,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of devices.
         )
     {
-        context.logger->log_trace("zeDeviceGet(hDriver, pCount, phDevices)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGet(hDriver, pCount, phDevices);
+        } else {
+            context.logger->log_trace("zeDeviceGet(hDriver, pCount, phDevices)");
+        }
 
         auto pfnGet = context.zeDdiTable.Device.pfnGet;
 
@@ -9687,6 +15074,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGet(result, hDriver, pCount, phDevices);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGet( hDriver, pCount, phDevices );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9704,7 +15093,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeDeviceGet(driver_result, hDriver, pCount, phDevices);
+        return logAndPropagateResult_zeDeviceGet(driver_result, hDriver, pCount, phDevices, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -9715,7 +15104,11 @@ namespace validation_layer
         ze_device_handle_t* phRootDevice                ///< [in,out] parent root device.
         )
     {
-        context.logger->log_trace("zeDeviceGetRootDevice(hDevice, phRootDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetRootDevice(hDevice, phRootDevice);
+        } else {
+            context.logger->log_trace("zeDeviceGetRootDevice(hDevice, phRootDevice)");
+        }
 
         auto pfnGetRootDevice = context.zeDdiTable.Device.pfnGetRootDevice;
 
@@ -9764,7 +15157,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of sub-devices.
         )
     {
-        context.logger->log_trace("zeDeviceGetSubDevices(hDevice, pCount, phSubdevices)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetSubDevices(hDevice, pCount, phSubdevices);
+        } else {
+            context.logger->log_trace("zeDeviceGetSubDevices(hDevice, pCount, phSubdevices)");
+        }
 
         auto pfnGetSubDevices = context.zeDdiTable.Device.pfnGetSubDevices;
 
@@ -9788,6 +15185,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetSubDevices(result, hDevice, pCount, phSubdevices);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetSubDevices( hDevice, pCount, phSubdevices );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9805,7 +15204,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeDeviceGetSubDevices(driver_result, hDevice, pCount, phSubdevices);
+        return logAndPropagateResult_zeDeviceGetSubDevices(driver_result, hDevice, pCount, phSubdevices, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -9816,7 +15215,11 @@ namespace validation_layer
         ze_device_properties_t* pDeviceProperties       ///< [in,out] query result for device properties
         )
     {
-        context.logger->log_trace("zeDeviceGetProperties(hDevice, pDeviceProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetProperties(hDevice, pDeviceProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetProperties(hDevice, pDeviceProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.Device.pfnGetProperties;
 
@@ -9858,7 +15261,11 @@ namespace validation_layer
         ze_device_compute_properties_t* pComputeProperties  ///< [in,out] query result for compute properties
         )
     {
-        context.logger->log_trace("zeDeviceGetComputeProperties(hDevice, pComputeProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetComputeProperties(hDevice, pComputeProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetComputeProperties(hDevice, pComputeProperties)");
+        }
 
         auto pfnGetComputeProperties = context.zeDdiTable.Device.pfnGetComputeProperties;
 
@@ -9900,7 +15307,11 @@ namespace validation_layer
         ze_device_module_properties_t* pModuleProperties///< [in,out] query result for module properties
         )
     {
-        context.logger->log_trace("zeDeviceGetModuleProperties(hDevice, pModuleProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetModuleProperties(hDevice, pModuleProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetModuleProperties(hDevice, pModuleProperties)");
+        }
 
         auto pfnGetModuleProperties = context.zeDdiTable.Device.pfnGetModuleProperties;
 
@@ -9956,7 +15367,11 @@ namespace validation_layer
                                                         ///< group ordinal.
         )
     {
-        context.logger->log_trace("zeDeviceGetCommandQueueGroupProperties(hDevice, pCount, pCommandQueueGroupProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetCommandQueueGroupProperties(hDevice, pCount, pCommandQueueGroupProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetCommandQueueGroupProperties(hDevice, pCount, pCommandQueueGroupProperties)");
+        }
 
         auto pfnGetCommandQueueGroupProperties = context.zeDdiTable.Device.pfnGetCommandQueueGroupProperties;
 
@@ -9980,6 +15395,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetCommandQueueGroupProperties(result, hDevice, pCount, pCommandQueueGroupProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetCommandQueueGroupProperties( hDevice, pCount, pCommandQueueGroupProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -9987,7 +15404,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetCommandQueueGroupProperties(result, hDevice, pCount, pCommandQueueGroupProperties);
         }
 
-        return logAndPropagateResult_zeDeviceGetCommandQueueGroupProperties(driver_result, hDevice, pCount, pCommandQueueGroupProperties);
+        return logAndPropagateResult_zeDeviceGetCommandQueueGroupProperties(driver_result, hDevice, pCount, pCommandQueueGroupProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -10007,7 +15424,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of memory properties.
         )
     {
-        context.logger->log_trace("zeDeviceGetMemoryProperties(hDevice, pCount, pMemProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetMemoryProperties(hDevice, pCount, pMemProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetMemoryProperties(hDevice, pCount, pMemProperties)");
+        }
 
         auto pfnGetMemoryProperties = context.zeDdiTable.Device.pfnGetMemoryProperties;
 
@@ -10031,6 +15452,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetMemoryProperties(result, hDevice, pCount, pMemProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetMemoryProperties( hDevice, pCount, pMemProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -10038,7 +15461,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetMemoryProperties(result, hDevice, pCount, pMemProperties);
         }
 
-        return logAndPropagateResult_zeDeviceGetMemoryProperties(driver_result, hDevice, pCount, pMemProperties);
+        return logAndPropagateResult_zeDeviceGetMemoryProperties(driver_result, hDevice, pCount, pMemProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -10049,7 +15472,11 @@ namespace validation_layer
         ze_device_memory_access_properties_t* pMemAccessProperties  ///< [in,out] query result for memory access properties
         )
     {
-        context.logger->log_trace("zeDeviceGetMemoryAccessProperties(hDevice, pMemAccessProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetMemoryAccessProperties(hDevice, pMemAccessProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetMemoryAccessProperties(hDevice, pMemAccessProperties)");
+        }
 
         auto pfnGetMemoryAccessProperties = context.zeDdiTable.Device.pfnGetMemoryAccessProperties;
 
@@ -10099,7 +15526,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of cache properties.
         )
     {
-        context.logger->log_trace("zeDeviceGetCacheProperties(hDevice, pCount, pCacheProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetCacheProperties(hDevice, pCount, pCacheProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetCacheProperties(hDevice, pCount, pCacheProperties)");
+        }
 
         auto pfnGetCacheProperties = context.zeDdiTable.Device.pfnGetCacheProperties;
 
@@ -10123,6 +15554,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetCacheProperties(result, hDevice, pCount, pCacheProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetCacheProperties( hDevice, pCount, pCacheProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -10130,7 +15563,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetCacheProperties(result, hDevice, pCount, pCacheProperties);
         }
 
-        return logAndPropagateResult_zeDeviceGetCacheProperties(driver_result, hDevice, pCount, pCacheProperties);
+        return logAndPropagateResult_zeDeviceGetCacheProperties(driver_result, hDevice, pCount, pCacheProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -10141,7 +15574,11 @@ namespace validation_layer
         ze_device_image_properties_t* pImageProperties  ///< [in,out] query result for image properties
         )
     {
-        context.logger->log_trace("zeDeviceGetImageProperties(hDevice, pImageProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetImageProperties(hDevice, pImageProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetImageProperties(hDevice, pImageProperties)");
+        }
 
         auto pfnGetImageProperties = context.zeDdiTable.Device.pfnGetImageProperties;
 
@@ -10183,7 +15620,11 @@ namespace validation_layer
         ze_device_external_memory_properties_t* pExternalMemoryProperties   ///< [in,out] query result for external memory properties
         )
     {
-        context.logger->log_trace("zeDeviceGetExternalMemoryProperties(hDevice, pExternalMemoryProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetExternalMemoryProperties(hDevice, pExternalMemoryProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetExternalMemoryProperties(hDevice, pExternalMemoryProperties)");
+        }
 
         auto pfnGetExternalMemoryProperties = context.zeDdiTable.Device.pfnGetExternalMemoryProperties;
 
@@ -10226,7 +15667,11 @@ namespace validation_layer
         ze_device_p2p_properties_t* pP2PProperties      ///< [in,out] Peer-to-Peer properties between source and peer device
         )
     {
-        context.logger->log_trace("zeDeviceGetP2PProperties(hDevice, hPeerDevice, pP2PProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetP2PProperties(hDevice, hPeerDevice, pP2PProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetP2PProperties(hDevice, hPeerDevice, pP2PProperties)");
+        }
 
         auto pfnGetP2PProperties = context.zeDdiTable.Device.pfnGetP2PProperties;
 
@@ -10269,7 +15714,11 @@ namespace validation_layer
         ze_bool_t* value                                ///< [out] returned access capability
         )
     {
-        context.logger->log_trace("zeDeviceCanAccessPeer(hDevice, hPeerDevice, value)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceCanAccessPeer(hDevice, hPeerDevice, value);
+        } else {
+            context.logger->log_trace("zeDeviceCanAccessPeer(hDevice, hPeerDevice, value)");
+        }
 
         auto pfnCanAccessPeer = context.zeDdiTable.Device.pfnCanAccessPeer;
 
@@ -10310,7 +15759,11 @@ namespace validation_layer
         ze_device_handle_t hDevice                      ///< [in] handle of the device
         )
     {
-        context.logger->log_trace("zeDeviceGetStatus(hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetStatus(hDevice);
+        } else {
+            context.logger->log_trace("zeDeviceGetStatus(hDevice)");
+        }
 
         auto pfnGetStatus = context.zeDdiTable.Device.pfnGetStatus;
 
@@ -10360,7 +15813,11 @@ namespace validation_layer
                                                         ///< timestampValidBits) * 1/timerResolution.(when timer resolution is in cycle/sec)
         )
     {
-        context.logger->log_trace("zeDeviceGetGlobalTimestamps(hDevice, hostTimestamp, deviceTimestamp)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetGlobalTimestamps(hDevice, hostTimestamp, deviceTimestamp);
+        } else {
+            context.logger->log_trace("zeDeviceGetGlobalTimestamps(hDevice, hostTimestamp, deviceTimestamp)");
+        }
 
         auto pfnGetGlobalTimestamps = context.zeDdiTable.Device.pfnGetGlobalTimestamps;
 
@@ -10401,7 +15858,11 @@ namespace validation_layer
         ze_device_handle_t hDevice                      ///< [in] handle of the device
         )
     {
-        context.logger->log_trace("zeDeviceSynchronize(hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceSynchronize(hDevice);
+        } else {
+            context.logger->log_trace("zeDeviceSynchronize(hDevice)");
+        }
 
         auto pfnSynchronize = context.zeDdiTable.Device.pfnSynchronize;
 
@@ -10443,7 +15904,11 @@ namespace validation_layer
         uint32_t* incrementValue                        ///< [out] increment value that can be used for Event creation
         )
     {
-        context.logger->log_trace("zeDeviceGetAggregatedCopyOffloadIncrementValue(hDevice, incrementValue)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetAggregatedCopyOffloadIncrementValue(hDevice, incrementValue);
+        } else {
+            context.logger->log_trace("zeDeviceGetAggregatedCopyOffloadIncrementValue(hDevice, incrementValue)");
+        }
 
         auto pfnGetAggregatedCopyOffloadIncrementValue = context.zeDdiTable.Device.pfnGetAggregatedCopyOffloadIncrementValue;
 
@@ -10487,7 +15952,11 @@ namespace validation_layer
                                                         ///< Counter Based Event
         )
     {
-        context.logger->log_trace("zeDeviceGetCounterBasedEventMaxValue(hDevice, maxValue)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetCounterBasedEventMaxValue(hDevice, maxValue);
+        } else {
+            context.logger->log_trace("zeDeviceGetCounterBasedEventMaxValue(hDevice, maxValue)");
+        }
 
         auto pfnGetCounterBasedEventMaxValue = context.zeDdiTable.Device.pfnGetCounterBasedEventMaxValue;
 
@@ -10532,7 +16001,11 @@ namespace validation_layer
         char* pRequirements                             ///< [in,out][optional] holds results of the query.
         )
     {
-        context.logger->log_trace("zeDeviceGetRuntimeRequirements(hDevice, pObjDesc, pSize, pRequirements)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetRuntimeRequirements(hDevice, pObjDesc, pSize, pRequirements);
+        } else {
+            context.logger->log_trace("zeDeviceGetRuntimeRequirements(hDevice, pObjDesc, pSize, pRequirements)");
+        }
 
         auto pfnGetRuntimeRequirements = context.zeDdiTable.Device.pfnGetRuntimeRequirements;
 
@@ -10574,7 +16047,11 @@ namespace validation_layer
         const char** pKey                               ///< [out] returned key
         )
     {
-        context.logger->log_trace("zeDeviceGetRuntimeRequirementsKey(hDevice, pKey)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetRuntimeRequirementsKey(hDevice, pKey);
+        } else {
+            context.logger->log_trace("zeDeviceGetRuntimeRequirementsKey(hDevice, pKey)");
+        }
 
         auto pfnGetRuntimeRequirementsKey = context.zeDdiTable.Device.pfnGetRuntimeRequirementsKey;
 
@@ -10619,7 +16096,11 @@ namespace validation_layer
         ze_validate_runtime_requirements_output_t* pOut ///< [in][out] Output of the validation call.
         )
     {
-        context.logger->log_trace("zeDeviceValidateRuntimeRequirements(hDevice, pRequirements, pOut)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceValidateRuntimeRequirements(hDevice, pRequirements, pOut);
+        } else {
+            context.logger->log_trace("zeDeviceValidateRuntimeRequirements(hDevice, pRequirements, pOut)");
+        }
 
         auto pfnValidateRuntimeRequirements = context.zeDdiTable.Device.pfnValidateRuntimeRequirements;
 
@@ -10662,7 +16143,11 @@ namespace validation_layer
         ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
         )
     {
-        context.logger->log_trace("zeContextCreate(hDriver, desc, phContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextCreate(hDriver, desc, phContext);
+        } else {
+            context.logger->log_trace("zeContextCreate(hDriver, desc, phContext)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Context.pfnCreate;
 
@@ -10724,7 +16209,11 @@ namespace validation_layer
         ze_context_handle_t* phContext                  ///< [out] pointer to handle of context object created
         )
     {
-        context.logger->log_trace("zeContextCreateEx(hDriver, desc, numDevices, phDevicesLocal, phContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextCreateEx(hDriver, desc, numDevices, phDevices, phContext);
+        } else {
+            context.logger->log_trace("zeContextCreateEx(hDriver, desc, numDevices, phDevicesLocal, phContext)");
+        }
 
         auto pfnCreateEx = context.zeDdiTable.Context.pfnCreateEx;
 
@@ -10774,7 +16263,11 @@ namespace validation_layer
         ze_context_handle_t hContext                    ///< [in][release] handle of context object to destroy
         )
     {
-        context.logger->log_trace("zeContextDestroy(hContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextDestroy(hContext);
+        } else {
+            context.logger->log_trace("zeContextDestroy(hContext)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Context.pfnDestroy;
 
@@ -10815,7 +16308,11 @@ namespace validation_layer
         ze_context_handle_t hContext                    ///< [in] handle of context object
         )
     {
-        context.logger->log_trace("zeContextGetStatus(hContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextGetStatus(hContext);
+        } else {
+            context.logger->log_trace("zeContextGetStatus(hContext)");
+        }
 
         auto pfnGetStatus = context.zeDdiTable.Context.pfnGetStatus;
 
@@ -10859,7 +16356,11 @@ namespace validation_layer
         ze_command_queue_handle_t* phCommandQueue       ///< [out] pointer to handle of command queue object created
         )
     {
-        context.logger->log_trace("zeCommandQueueCreate(hContext, hDevice, desc, phCommandQueue)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueCreate(hContext, hDevice, desc, phCommandQueue);
+        } else {
+            context.logger->log_trace("zeCommandQueueCreate(hContext, hDevice, desc, phCommandQueue)");
+        }
 
         auto pfnCreate = context.zeDdiTable.CommandQueue.pfnCreate;
 
@@ -10909,7 +16410,11 @@ namespace validation_layer
         ze_command_queue_handle_t hCommandQueue         ///< [in][release] handle of command queue object to destroy
         )
     {
-        context.logger->log_trace("zeCommandQueueDestroy(hCommandQueue)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueDestroy(hCommandQueue);
+        } else {
+            context.logger->log_trace("zeCommandQueueDestroy(hCommandQueue)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.CommandQueue.pfnDestroy;
 
@@ -10954,7 +16459,11 @@ namespace validation_layer
         ze_fence_handle_t hFence                        ///< [in][optional] handle of the fence to signal on completion
         )
     {
-        context.logger->log_trace("zeCommandQueueExecuteCommandLists(hCommandQueue, numCommandLists, phCommandListsLocal, hFence)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueExecuteCommandLists(hCommandQueue, numCommandLists, phCommandLists, hFence);
+        } else {
+            context.logger->log_trace("zeCommandQueueExecuteCommandLists(hCommandQueue, numCommandLists, phCommandListsLocal, hFence)");
+        }
 
         auto pfnExecuteCommandLists = context.zeDdiTable.CommandQueue.pfnExecuteCommandLists;
 
@@ -11002,7 +16511,11 @@ namespace validation_layer
                                                         ///< value allowed by the accuracy of those dependencies.
         )
     {
-        context.logger->log_trace("zeCommandQueueSynchronize(hCommandQueue, timeout)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueSynchronize(hCommandQueue, timeout);
+        } else {
+            context.logger->log_trace("zeCommandQueueSynchronize(hCommandQueue, timeout)");
+        }
 
         auto pfnSynchronize = context.zeDdiTable.CommandQueue.pfnSynchronize;
 
@@ -11044,7 +16557,11 @@ namespace validation_layer
         uint32_t* pOrdinal                              ///< [out] command queue group ordinal
         )
     {
-        context.logger->log_trace("zeCommandQueueGetOrdinal(hCommandQueue, pOrdinal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetOrdinal(hCommandQueue, pOrdinal);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetOrdinal(hCommandQueue, pOrdinal)");
+        }
 
         auto pfnGetOrdinal = context.zeDdiTable.CommandQueue.pfnGetOrdinal;
 
@@ -11086,7 +16603,11 @@ namespace validation_layer
         uint32_t* pIndex                                ///< [out] command queue index within the group
         )
     {
-        context.logger->log_trace("zeCommandQueueGetIndex(hCommandQueue, pIndex)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetIndex(hCommandQueue, pIndex);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetIndex(hCommandQueue, pIndex)");
+        }
 
         auto pfnGetIndex = context.zeDdiTable.CommandQueue.pfnGetIndex;
 
@@ -11128,7 +16649,11 @@ namespace validation_layer
         ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command queue creation
         )
     {
-        context.logger->log_trace("zeCommandQueueGetFlags(hCmdQueue, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetFlags(hCmdQueue, pFlags);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetFlags(hCmdQueue, pFlags)");
+        }
 
         auto pfnGetFlags = context.zeDdiTable.CommandQueue.pfnGetFlags;
 
@@ -11170,7 +16695,11 @@ namespace validation_layer
         ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command queue creation
         )
     {
-        context.logger->log_trace("zeCommandQueueGetMode(hCmdQueue, pMode)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetMode(hCmdQueue, pMode);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetMode(hCmdQueue, pMode)");
+        }
 
         auto pfnGetMode = context.zeDdiTable.CommandQueue.pfnGetMode;
 
@@ -11212,7 +16741,11 @@ namespace validation_layer
         ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command queue creation
         )
     {
-        context.logger->log_trace("zeCommandQueueGetPriority(hCmdQueue, pPriority)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetPriority(hCmdQueue, pPriority);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetPriority(hCmdQueue, pPriority)");
+        }
 
         auto pfnGetPriority = context.zeDdiTable.CommandQueue.pfnGetPriority;
 
@@ -11256,7 +16789,11 @@ namespace validation_layer
         ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
         )
     {
-        context.logger->log_trace("zeCommandListCreate(hContext, hDevice, desc, phCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListCreate(hContext, hDevice, desc, phCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListCreate(hContext, hDevice, desc, phCommandList)");
+        }
 
         auto pfnCreate = context.zeDdiTable.CommandList.pfnCreate;
 
@@ -11309,7 +16846,11 @@ namespace validation_layer
         ze_command_list_handle_t* phCommandList         ///< [out] pointer to handle of command list object created
         )
     {
-        context.logger->log_trace("zeCommandListCreateImmediate(hContext, hDevice, altdesc, phCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListCreateImmediate(hContext, hDevice, altdesc, phCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListCreateImmediate(hContext, hDevice, altdesc, phCommandList)");
+        }
 
         auto pfnCreateImmediate = context.zeDdiTable.CommandList.pfnCreateImmediate;
 
@@ -11357,7 +16898,11 @@ namespace validation_layer
         ze_command_list_handle_t hCommandList           ///< [in][release] handle of command list object to destroy
         )
     {
-        context.logger->log_trace("zeCommandListDestroy(hCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListDestroy(hCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListDestroy(hCommandList)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.CommandList.pfnDestroy;
 
@@ -11398,7 +16943,11 @@ namespace validation_layer
         ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to close
         )
     {
-        context.logger->log_trace("zeCommandListClose(hCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListClose(hCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListClose(hCommandList)");
+        }
 
         auto pfnClose = context.zeDdiTable.CommandList.pfnClose;
 
@@ -11439,7 +16988,11 @@ namespace validation_layer
         ze_command_list_handle_t hCommandList           ///< [in] handle of command list object to reset
         )
     {
-        context.logger->log_trace("zeCommandListReset(hCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListReset(hCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListReset(hCommandList)");
+        }
 
         auto pfnReset = context.zeDdiTable.CommandList.pfnReset;
 
@@ -11487,7 +17040,11 @@ namespace validation_layer
                                                         ///< on before executing query
         )
     {
-        context.logger->log_trace("zeCommandListAppendWriteGlobalTimestamp(hCommandList, dstptr, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendWriteGlobalTimestamp(hCommandList, dstptr, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendWriteGlobalTimestamp(hCommandList, dstptr, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendWriteGlobalTimestamp = context.zeDdiTable.CommandList.pfnAppendWriteGlobalTimestamp;
 
@@ -11535,7 +17092,11 @@ namespace validation_layer
                                                         ///< value allowed by the accuracy of those dependencies.
         )
     {
-        context.logger->log_trace("zeCommandListHostSynchronize(hCommandList, timeout)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListHostSynchronize(hCommandList, timeout);
+        } else {
+            context.logger->log_trace("zeCommandListHostSynchronize(hCommandList, timeout)");
+        }
 
         auto pfnHostSynchronize = context.zeDdiTable.CommandList.pfnHostSynchronize;
 
@@ -11577,7 +17138,11 @@ namespace validation_layer
         ze_device_handle_t* phDevice                    ///< [out] handle of the device on which the command list was created
         )
     {
-        context.logger->log_trace("zeCommandListGetDeviceHandle(hCommandList, phDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetDeviceHandle(hCommandList, phDevice);
+        } else {
+            context.logger->log_trace("zeCommandListGetDeviceHandle(hCommandList, phDevice)");
+        }
 
         auto pfnGetDeviceHandle = context.zeDdiTable.CommandList.pfnGetDeviceHandle;
 
@@ -11619,7 +17184,11 @@ namespace validation_layer
         ze_context_handle_t* phContext                  ///< [out] handle of the context on which the command list was created
         )
     {
-        context.logger->log_trace("zeCommandListGetContextHandle(hCommandList, phContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetContextHandle(hCommandList, phContext);
+        } else {
+            context.logger->log_trace("zeCommandListGetContextHandle(hCommandList, phContext)");
+        }
 
         auto pfnGetContextHandle = context.zeDdiTable.CommandList.pfnGetContextHandle;
 
@@ -11661,7 +17230,11 @@ namespace validation_layer
         uint32_t* pOrdinal                              ///< [out] command queue group ordinal to which command list is submitted
         )
     {
-        context.logger->log_trace("zeCommandListGetOrdinal(hCommandList, pOrdinal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetOrdinal(hCommandList, pOrdinal);
+        } else {
+            context.logger->log_trace("zeCommandListGetOrdinal(hCommandList, pOrdinal)");
+        }
 
         auto pfnGetOrdinal = context.zeDdiTable.CommandList.pfnGetOrdinal;
 
@@ -11704,7 +17277,11 @@ namespace validation_layer
                                                         ///< command list is submitted
         )
     {
-        context.logger->log_trace("zeCommandListImmediateGetIndex(hCommandListImmediate, pIndex)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateGetIndex(hCommandListImmediate, pIndex);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateGetIndex(hCommandListImmediate, pIndex)");
+        }
 
         auto pfnImmediateGetIndex = context.zeDdiTable.CommandList.pfnImmediateGetIndex;
 
@@ -11747,7 +17324,11 @@ namespace validation_layer
                                                         ///< command list (true) or not (false)
         )
     {
-        context.logger->log_trace("zeCommandListIsImmediate(hCommandList, pIsImmediate)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListIsImmediate(hCommandList, pIsImmediate);
+        } else {
+            context.logger->log_trace("zeCommandListIsImmediate(hCommandList, pIsImmediate)");
+        }
 
         auto pfnIsImmediate = context.zeDdiTable.CommandList.pfnIsImmediate;
 
@@ -11789,7 +17370,11 @@ namespace validation_layer
         ze_command_list_flags_t* pFlags                 ///< [out] pointer to flags used during command list creation
         )
     {
-        context.logger->log_trace("zeCommandListGetFlags(hCommandList, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetFlags(hCommandList, pFlags);
+        } else {
+            context.logger->log_trace("zeCommandListGetFlags(hCommandList, pFlags)");
+        }
 
         auto pfnGetFlags = context.zeDdiTable.CommandList.pfnGetFlags;
 
@@ -11831,7 +17416,11 @@ namespace validation_layer
         ze_command_queue_flags_t* pFlags                ///< [out] pointer to flags used during command list creation
         )
     {
-        context.logger->log_trace("zeCommandListImmediateGetFlags(hCommandList, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateGetFlags(hCommandList, pFlags);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateGetFlags(hCommandList, pFlags)");
+        }
 
         auto pfnImmediateGetFlags = context.zeDdiTable.CommandList.pfnImmediateGetFlags;
 
@@ -11873,7 +17462,11 @@ namespace validation_layer
         ze_command_queue_mode_t* pMode                  ///< [out] pointer to mode used during command list creation
         )
     {
-        context.logger->log_trace("zeCommandListImmediateGetMode(hCommandList, pMode)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateGetMode(hCommandList, pMode);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateGetMode(hCommandList, pMode)");
+        }
 
         auto pfnImmediateGetMode = context.zeDdiTable.CommandList.pfnImmediateGetMode;
 
@@ -11915,7 +17508,11 @@ namespace validation_layer
         ze_command_queue_priority_t* pPriority          ///< [out] pointer to priority used during command list creation
         )
     {
-        context.logger->log_trace("zeCommandListImmediateGetPriority(hCommandList, pPriority)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateGetPriority(hCommandList, pPriority);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateGetPriority(hCommandList, pPriority)");
+        }
 
         auto pfnImmediateGetPriority = context.zeDdiTable.CommandList.pfnImmediateGetPriority;
 
@@ -11961,7 +17558,11 @@ namespace validation_layer
                                                         ///< on before executing barrier
         )
     {
-        context.logger->log_trace("zeCommandListAppendBarrier(hCommandList, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendBarrier(hCommandList, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendBarrier(hCommandList, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendBarrier = context.zeDdiTable.CommandList.pfnAppendBarrier;
 
@@ -12010,7 +17611,11 @@ namespace validation_layer
                                                         ///< on before executing barrier
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryRangesBarrier(hCommandList, numRanges, pRangeSizes, pRanges, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryRangesBarrier(hCommandList, numRanges, pRangeSizes, pRanges, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryRangesBarrier(hCommandList, numRanges, pRangeSizes, pRanges, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryRangesBarrier = context.zeDdiTable.CommandList.pfnAppendMemoryRangesBarrier;
 
@@ -12052,7 +17657,11 @@ namespace validation_layer
         ze_device_handle_t hDevice                      ///< [in] handle of the device
         )
     {
-        context.logger->log_trace("zeContextSystemBarrier(hContext, hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextSystemBarrier(hContext, hDevice);
+        } else {
+            context.logger->log_trace("zeContextSystemBarrier(hContext, hDevice)");
+        }
 
         auto pfnSystemBarrier = context.zeDdiTable.Context.pfnSystemBarrier;
 
@@ -12101,7 +17710,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryCopy(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryCopy(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryCopy(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryCopy = context.zeDdiTable.CommandList.pfnAppendMemoryCopy;
 
@@ -12151,7 +17764,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryCopyWithParameters(hCommandList, dstptr, srcptr, size, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryCopyWithParameters(hCommandList, dstptr, srcptr, size, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryCopyWithParameters(hCommandList, dstptr, srcptr, size, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryCopyWithParameters = context.zeDdiTable.CommandList.pfnAppendMemoryCopyWithParameters;
 
@@ -12201,7 +17818,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryFill(hCommandList, ptr, pattern, pattern_size, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryFill(hCommandList, ptr, pattern, pattern_size, size, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryFill(hCommandList, ptr, pattern, pattern_size, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryFill = context.zeDdiTable.CommandList.pfnAppendMemoryFill;
 
@@ -12252,7 +17873,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryFillWithParameters(hCommandList, ptr, pattern, pattern_size, size, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryFillWithParameters(hCommandList, ptr, pattern, pattern_size, size, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryFillWithParameters(hCommandList, ptr, pattern, pattern_size, size, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryFillWithParameters = context.zeDdiTable.CommandList.pfnAppendMemoryFillWithParameters;
 
@@ -12310,7 +17935,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryCopyRegion(hCommandList, dstptr, dstRegion, dstPitch, dstSlicePitch, srcptr, srcRegion, srcPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryCopyRegion(hCommandList, dstptr, dstRegion, dstPitch, dstSlicePitch, srcptr, srcRegion, srcPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryCopyRegion(hCommandList, dstptr, dstRegion, dstPitch, dstSlicePitch, srcptr, srcRegion, srcPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryCopyRegion = context.zeDdiTable.CommandList.pfnAppendMemoryCopyRegion;
 
@@ -12360,7 +17989,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryCopyFromContext(hCommandList, dstptr, hContextSrc, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryCopyFromContext(hCommandList, dstptr, hContextSrc, srcptr, size, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryCopyFromContext(hCommandList, dstptr, hContextSrc, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendMemoryCopyFromContext = context.zeDdiTable.CommandList.pfnAppendMemoryCopyFromContext;
 
@@ -12408,7 +18041,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopy(hCommandList, hDstImage, hSrcImage, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopy(hCommandList, hDstImage, hSrcImage, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopy(hCommandList, hDstImage, hSrcImage, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopy = context.zeDdiTable.CommandList.pfnAppendImageCopy;
 
@@ -12458,7 +18095,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopyRegion(hCommandList, hDstImage, hSrcImage, pDstRegion, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopyRegion(hCommandList, hDstImage, hSrcImage, pDstRegion, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopyRegion(hCommandList, hDstImage, hSrcImage, pDstRegion, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopyRegion = context.zeDdiTable.CommandList.pfnAppendImageCopyRegion;
 
@@ -12507,7 +18148,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopyToMemory(hCommandList, dstptr, hSrcImage, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopyToMemory(hCommandList, dstptr, hSrcImage, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopyToMemory(hCommandList, dstptr, hSrcImage, pSrcRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopyToMemory = context.zeDdiTable.CommandList.pfnAppendImageCopyToMemory;
 
@@ -12556,7 +18201,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopyFromMemory(hCommandList, hDstImage, srcptr, pDstRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopyFromMemory(hCommandList, hDstImage, srcptr, pDstRegion, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopyFromMemory(hCommandList, hDstImage, srcptr, pDstRegion, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopyFromMemory = context.zeDdiTable.CommandList.pfnAppendImageCopyFromMemory;
 
@@ -12599,7 +18248,11 @@ namespace validation_layer
         size_t size                                     ///< [in] size in bytes of the memory range to prefetch
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemoryPrefetch(hCommandList, ptr, size)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemoryPrefetch(hCommandList, ptr, size);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemoryPrefetch(hCommandList, ptr, size)");
+        }
 
         auto pfnAppendMemoryPrefetch = context.zeDdiTable.CommandList.pfnAppendMemoryPrefetch;
 
@@ -12644,7 +18297,11 @@ namespace validation_layer
         ze_memory_advice_t advice                       ///< [in] Memory advice for the memory range
         )
     {
-        context.logger->log_trace("zeCommandListAppendMemAdvise(hCommandList, hDevice, ptr, size, advice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendMemAdvise(hCommandList, hDevice, ptr, size, advice);
+        } else {
+            context.logger->log_trace("zeCommandListAppendMemAdvise(hCommandList, hDevice, ptr, size, advice)");
+        }
 
         auto pfnAppendMemAdvise = context.zeDdiTable.CommandList.pfnAppendMemAdvise;
 
@@ -12693,7 +18350,11 @@ namespace validation_layer
         ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
         )
     {
-        context.logger->log_trace("zeEventPoolCreate(hContext, desc, numDevices, phDevicesLocal, phEventPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolCreate(hContext, desc, numDevices, phDevices, phEventPool);
+        } else {
+            context.logger->log_trace("zeEventPoolCreate(hContext, desc, numDevices, phDevicesLocal, phEventPool)");
+        }
 
         auto pfnCreate = context.zeDdiTable.EventPool.pfnCreate;
 
@@ -12743,7 +18404,11 @@ namespace validation_layer
         ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object to destroy
         )
     {
-        context.logger->log_trace("zeEventPoolDestroy(hEventPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolDestroy(hEventPool);
+        } else {
+            context.logger->log_trace("zeEventPoolDestroy(hEventPool)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.EventPool.pfnDestroy;
 
@@ -12786,7 +18451,11 @@ namespace validation_layer
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
         )
     {
-        context.logger->log_trace("zeEventCreate(hEventPool, desc, phEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCreate(hEventPool, desc, phEvent);
+        } else {
+            context.logger->log_trace("zeEventCreate(hEventPool, desc, phEvent)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Event.pfnCreate;
 
@@ -12839,7 +18508,11 @@ namespace validation_layer
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
         )
     {
-        context.logger->log_trace("zeEventCounterBasedCreate(hContext, hDevice, desc, phEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCounterBasedCreate(hContext, hDevice, desc, phEvent);
+        } else {
+            context.logger->log_trace("zeEventCounterBasedCreate(hContext, hDevice, desc, phEvent)");
+        }
 
         auto pfnCounterBasedCreate = context.zeDdiTable.Event.pfnCounterBasedCreate;
 
@@ -12889,7 +18562,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in][release] handle of event object to destroy
         )
     {
-        context.logger->log_trace("zeEventDestroy(hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventDestroy(hEvent);
+        } else {
+            context.logger->log_trace("zeEventDestroy(hEvent)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Event.pfnDestroy;
 
@@ -12931,7 +18608,11 @@ namespace validation_layer
         ze_ipc_event_pool_handle_t* phIpc               ///< [out] Returned IPC event handle
         )
     {
-        context.logger->log_trace("zeEventPoolGetIpcHandle(hEventPool, phIpc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolGetIpcHandle(hEventPool, phIpc);
+        } else {
+            context.logger->log_trace("zeEventPoolGetIpcHandle(hEventPool, phIpc)");
+        }
 
         auto pfnGetIpcHandle = context.zeDdiTable.EventPool.pfnGetIpcHandle;
 
@@ -12978,7 +18659,11 @@ namespace validation_layer
         ze_ipc_event_pool_handle_t hIpc                 ///< [in] IPC event pool handle
         )
     {
-        context.logger->log_trace("zeEventPoolPutIpcHandle(hContext, hIpc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolPutIpcHandle(hContext, hIpc);
+        } else {
+            context.logger->log_trace("zeEventPoolPutIpcHandle(hContext, hIpc)");
+        }
 
         auto pfnPutIpcHandle = context.zeDdiTable.EventPool.pfnPutIpcHandle;
 
@@ -13022,7 +18707,11 @@ namespace validation_layer
         ze_event_pool_handle_t* phEventPool             ///< [out] pointer handle of event pool object created
         )
     {
-        context.logger->log_trace("zeEventPoolOpenIpcHandle(hContext, hIpc, phEventPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolOpenIpcHandle(hContext, hIpc, phEventPool);
+        } else {
+            context.logger->log_trace("zeEventPoolOpenIpcHandle(hContext, hIpc, phEventPool)");
+        }
 
         auto pfnOpenIpcHandle = context.zeDdiTable.EventPool.pfnOpenIpcHandle;
 
@@ -13063,7 +18752,11 @@ namespace validation_layer
         ze_event_pool_handle_t hEventPool               ///< [in][release] handle of event pool object
         )
     {
-        context.logger->log_trace("zeEventPoolCloseIpcHandle(hEventPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolCloseIpcHandle(hEventPool);
+        } else {
+            context.logger->log_trace("zeEventPoolCloseIpcHandle(hEventPool)");
+        }
 
         auto pfnCloseIpcHandle = context.zeDdiTable.EventPool.pfnCloseIpcHandle;
 
@@ -13105,7 +18798,11 @@ namespace validation_layer
         ze_ipc_event_counter_based_handle_t* phIpc      ///< [out] Returned IPC event handle
         )
     {
-        context.logger->log_trace("zeEventCounterBasedGetIpcHandle(hEvent, phIpc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCounterBasedGetIpcHandle(hEvent, phIpc);
+        } else {
+            context.logger->log_trace("zeEventCounterBasedGetIpcHandle(hEvent, phIpc)");
+        }
 
         auto pfnCounterBasedGetIpcHandle = context.zeDdiTable.Event.pfnCounterBasedGetIpcHandle;
 
@@ -13153,7 +18850,11 @@ namespace validation_layer
         ze_event_handle_t* phEvent                      ///< [out] pointer handle of event object created
         )
     {
-        context.logger->log_trace("zeEventCounterBasedOpenIpcHandle(hContext, hIpc, phEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCounterBasedOpenIpcHandle(hContext, hIpc, phEvent);
+        } else {
+            context.logger->log_trace("zeEventCounterBasedOpenIpcHandle(hContext, hIpc, phEvent)");
+        }
 
         auto pfnCounterBasedOpenIpcHandle = context.zeDdiTable.Event.pfnCounterBasedOpenIpcHandle;
 
@@ -13194,7 +18895,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in][release] handle of event object
         )
     {
-        context.logger->log_trace("zeEventCounterBasedCloseIpcHandle(hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCounterBasedCloseIpcHandle(hEvent);
+        } else {
+            context.logger->log_trace("zeEventCounterBasedCloseIpcHandle(hEvent)");
+        }
 
         auto pfnCounterBasedCloseIpcHandle = context.zeDdiTable.Event.pfnCounterBasedCloseIpcHandle;
 
@@ -13237,7 +18942,11 @@ namespace validation_layer
         uint64_t* deviceAddress                         ///< [in][out] counter device address
         )
     {
-        context.logger->log_trace("zeEventCounterBasedGetDeviceAddress(hEvent, completionValue, deviceAddress)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventCounterBasedGetDeviceAddress(hEvent, completionValue, deviceAddress);
+        } else {
+            context.logger->log_trace("zeEventCounterBasedGetDeviceAddress(hEvent, completionValue, deviceAddress)");
+        }
 
         auto pfnCounterBasedGetDeviceAddress = context.zeDdiTable.Event.pfnCounterBasedGetDeviceAddress;
 
@@ -13279,7 +18988,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeCommandListAppendSignalEvent(hCommandList, hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendSignalEvent(hCommandList, hEvent);
+        } else {
+            context.logger->log_trace("zeCommandListAppendSignalEvent(hCommandList, hEvent)");
+        }
 
         auto pfnAppendSignalEvent = context.zeDdiTable.CommandList.pfnAppendSignalEvent;
 
@@ -13322,7 +19035,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeCommandListAppendSignalEventWithParameters(hCommandList, pNext, hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendSignalEventWithParameters(hCommandList, pNext, hEvent);
+        } else {
+            context.logger->log_trace("zeCommandListAppendSignalEventWithParameters(hCommandList, pNext, hEvent)");
+        }
 
         auto pfnAppendSignalEventWithParameters = context.zeDdiTable.CommandList.pfnAppendSignalEventWithParameters;
 
@@ -13366,7 +19083,11 @@ namespace validation_layer
                                                         ///< continuing
         )
     {
-        context.logger->log_trace("zeCommandListAppendWaitOnEvents(hCommandList, numEvents, phEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendWaitOnEvents(hCommandList, numEvents, phEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendWaitOnEvents(hCommandList, numEvents, phEventsLocal)");
+        }
 
         auto pfnAppendWaitOnEvents = context.zeDdiTable.CommandList.pfnAppendWaitOnEvents;
 
@@ -13411,7 +19132,11 @@ namespace validation_layer
                                                         ///< continuing
         )
     {
-        context.logger->log_trace("zeCommandListAppendWaitOnEventsWithParameters(hCommandList, pNext, numEvents, phEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendWaitOnEventsWithParameters(hCommandList, pNext, numEvents, phEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendWaitOnEventsWithParameters(hCommandList, pNext, numEvents, phEventsLocal)");
+        }
 
         auto pfnAppendWaitOnEventsWithParameters = context.zeDdiTable.CommandList.pfnAppendWaitOnEventsWithParameters;
 
@@ -13452,7 +19177,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeEventHostSignal(hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventHostSignal(hEvent);
+        } else {
+            context.logger->log_trace("zeEventHostSignal(hEvent)");
+        }
 
         auto pfnHostSignal = context.zeDdiTable.Event.pfnHostSignal;
 
@@ -13500,7 +19229,11 @@ namespace validation_layer
                                                         ///< value allowed by the accuracy of those dependencies.
         )
     {
-        context.logger->log_trace("zeEventHostSynchronize(hEvent, timeout)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventHostSynchronize(hEvent, timeout);
+        } else {
+            context.logger->log_trace("zeEventHostSynchronize(hEvent, timeout)");
+        }
 
         auto pfnHostSynchronize = context.zeDdiTable.Event.pfnHostSynchronize;
 
@@ -13541,7 +19274,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeEventQueryStatus(hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventQueryStatus(hEvent);
+        } else {
+            context.logger->log_trace("zeEventQueryStatus(hEvent)");
+        }
 
         auto pfnQueryStatus = context.zeDdiTable.Event.pfnQueryStatus;
 
@@ -13583,7 +19320,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeCommandListAppendEventReset(hCommandList, hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendEventReset(hCommandList, hEvent);
+        } else {
+            context.logger->log_trace("zeCommandListAppendEventReset(hCommandList, hEvent)");
+        }
 
         auto pfnAppendEventReset = context.zeDdiTable.CommandList.pfnAppendEventReset;
 
@@ -13624,7 +19365,11 @@ namespace validation_layer
         ze_event_handle_t hEvent                        ///< [in] handle of the event
         )
     {
-        context.logger->log_trace("zeEventHostReset(hEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventHostReset(hEvent);
+        } else {
+            context.logger->log_trace("zeEventHostReset(hEvent)");
+        }
 
         auto pfnHostReset = context.zeDdiTable.Event.pfnHostReset;
 
@@ -13666,7 +19411,11 @@ namespace validation_layer
         ze_kernel_timestamp_result_t* dstptr            ///< [in,out] pointer to memory for where timestamp result will be written.
         )
     {
-        context.logger->log_trace("zeEventQueryKernelTimestamp(hEvent, dstptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventQueryKernelTimestamp(hEvent, dstptr);
+        } else {
+            context.logger->log_trace("zeEventQueryKernelTimestamp(hEvent, dstptr)");
+        }
 
         auto pfnQueryKernelTimestamp = context.zeDdiTable.Event.pfnQueryKernelTimestamp;
 
@@ -13719,7 +19468,11 @@ namespace validation_layer
                                                         ///< on before executing query
         )
     {
-        context.logger->log_trace("zeCommandListAppendQueryKernelTimestamps(hCommandList, numEvents, phEventsLocal, dstptr, pOffsets, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendQueryKernelTimestamps(hCommandList, numEvents, phEvents, dstptr, pOffsets, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendQueryKernelTimestamps(hCommandList, numEvents, phEventsLocal, dstptr, pOffsets, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendQueryKernelTimestamps = context.zeDdiTable.CommandList.pfnAppendQueryKernelTimestamps;
 
@@ -13761,7 +19514,11 @@ namespace validation_layer
         ze_event_pool_handle_t* phEventPool             ///< [out] handle of the event pool for the event
         )
     {
-        context.logger->log_trace("zeEventGetEventPool(hEvent, phEventPool)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventGetEventPool(hEvent, phEventPool);
+        } else {
+            context.logger->log_trace("zeEventGetEventPool(hEvent, phEventPool)");
+        }
 
         auto pfnGetEventPool = context.zeDdiTable.Event.pfnGetEventPool;
 
@@ -13805,7 +19562,11 @@ namespace validation_layer
                                                         ///< triggered. May be 0 or a valid combination of ::ze_event_scope_flag_t.
         )
     {
-        context.logger->log_trace("zeEventGetSignalScope(hEvent, pSignalScope)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventGetSignalScope(hEvent, pSignalScope);
+        } else {
+            context.logger->log_trace("zeEventGetSignalScope(hEvent, pSignalScope)");
+        }
 
         auto pfnGetSignalScope = context.zeDdiTable.Event.pfnGetSignalScope;
 
@@ -13849,7 +19610,11 @@ namespace validation_layer
                                                         ///< May be 0 or a valid combination of ::ze_event_scope_flag_t.
         )
     {
-        context.logger->log_trace("zeEventGetWaitScope(hEvent, pWaitScope)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventGetWaitScope(hEvent, pWaitScope);
+        } else {
+            context.logger->log_trace("zeEventGetWaitScope(hEvent, pWaitScope)");
+        }
 
         auto pfnGetWaitScope = context.zeDdiTable.Event.pfnGetWaitScope;
 
@@ -13891,7 +19656,11 @@ namespace validation_layer
         ze_context_handle_t* phContext                  ///< [out] handle of the context on which the event pool was created
         )
     {
-        context.logger->log_trace("zeEventPoolGetContextHandle(hEventPool, phContext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolGetContextHandle(hEventPool, phContext);
+        } else {
+            context.logger->log_trace("zeEventPoolGetContextHandle(hEventPool, phContext)");
+        }
 
         auto pfnGetContextHandle = context.zeDdiTable.EventPool.pfnGetContextHandle;
 
@@ -13934,7 +19703,11 @@ namespace validation_layer
                                                         ///< valid combination of ::ze_event_pool_flag_t
         )
     {
-        context.logger->log_trace("zeEventPoolGetFlags(hEventPool, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventPoolGetFlags(hEventPool, pFlags);
+        } else {
+            context.logger->log_trace("zeEventPoolGetFlags(hEventPool, pFlags)");
+        }
 
         auto pfnGetFlags = context.zeDdiTable.EventPool.pfnGetFlags;
 
@@ -13977,7 +19750,11 @@ namespace validation_layer
                                                         ///< a valid combination of ::ze_event_counter_based_flag_t
         )
     {
-        context.logger->log_trace("zeEventGetCounterBasedFlags(hEvent, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventGetCounterBasedFlags(hEvent, pFlags);
+        } else {
+            context.logger->log_trace("zeEventGetCounterBasedFlags(hEvent, pFlags)");
+        }
 
         auto pfnGetCounterBasedFlags = context.zeDdiTable.Event.pfnGetCounterBasedFlags;
 
@@ -14020,7 +19797,11 @@ namespace validation_layer
         ze_fence_handle_t* phFence                      ///< [out] pointer to handle of fence object created
         )
     {
-        context.logger->log_trace("zeFenceCreate(hCommandQueue, desc, phFence)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFenceCreate(hCommandQueue, desc, phFence);
+        } else {
+            context.logger->log_trace("zeFenceCreate(hCommandQueue, desc, phFence)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Fence.pfnCreate;
 
@@ -14070,7 +19851,11 @@ namespace validation_layer
         ze_fence_handle_t hFence                        ///< [in][release] handle of fence object to destroy
         )
     {
-        context.logger->log_trace("zeFenceDestroy(hFence)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFenceDestroy(hFence);
+        } else {
+            context.logger->log_trace("zeFenceDestroy(hFence)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Fence.pfnDestroy;
 
@@ -14118,7 +19903,11 @@ namespace validation_layer
                                                         ///< value allowed by the accuracy of those dependencies.
         )
     {
-        context.logger->log_trace("zeFenceHostSynchronize(hFence, timeout)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFenceHostSynchronize(hFence, timeout);
+        } else {
+            context.logger->log_trace("zeFenceHostSynchronize(hFence, timeout)");
+        }
 
         auto pfnHostSynchronize = context.zeDdiTable.Fence.pfnHostSynchronize;
 
@@ -14159,7 +19948,11 @@ namespace validation_layer
         ze_fence_handle_t hFence                        ///< [in] handle of the fence
         )
     {
-        context.logger->log_trace("zeFenceQueryStatus(hFence)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFenceQueryStatus(hFence);
+        } else {
+            context.logger->log_trace("zeFenceQueryStatus(hFence)");
+        }
 
         auto pfnQueryStatus = context.zeDdiTable.Fence.pfnQueryStatus;
 
@@ -14200,7 +19993,11 @@ namespace validation_layer
         ze_fence_handle_t hFence                        ///< [in] handle of the fence
         )
     {
-        context.logger->log_trace("zeFenceReset(hFence)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFenceReset(hFence);
+        } else {
+            context.logger->log_trace("zeFenceReset(hFence)");
+        }
 
         auto pfnReset = context.zeDdiTable.Fence.pfnReset;
 
@@ -14243,7 +20040,11 @@ namespace validation_layer
         ze_image_properties_t* pImageProperties         ///< [out] pointer to image properties
         )
     {
-        context.logger->log_trace("zeImageGetProperties(hDevice, desc, pImageProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageGetProperties(hDevice, desc, pImageProperties);
+        } else {
+            context.logger->log_trace("zeImageGetProperties(hDevice, desc, pImageProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.Image.pfnGetProperties;
 
@@ -14287,7 +20088,11 @@ namespace validation_layer
         ze_image_handle_t* phImage                      ///< [out] pointer to handle of image object created
         )
     {
-        context.logger->log_trace("zeImageCreate(hContext, hDevice, desc, phImage)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageCreate(hContext, hDevice, desc, phImage);
+        } else {
+            context.logger->log_trace("zeImageCreate(hContext, hDevice, desc, phImage)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Image.pfnCreate;
 
@@ -14337,7 +20142,11 @@ namespace validation_layer
         ze_image_handle_t hImage                        ///< [in][release] handle of image object to destroy
         )
     {
-        context.logger->log_trace("zeImageDestroy(hImage)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageDestroy(hImage);
+        } else {
+            context.logger->log_trace("zeImageDestroy(hImage)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Image.pfnDestroy;
 
@@ -14386,7 +20195,11 @@ namespace validation_layer
         void** pptr                                     ///< [out] pointer to shared allocation
         )
     {
-        context.logger->log_trace("zeMemAllocShared(hContext, device_desc, host_desc, size, alignment, hDevice, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemAllocShared(hContext, device_desc, host_desc, size, alignment, hDevice, pptr);
+        } else {
+            context.logger->log_trace("zeMemAllocShared(hContext, device_desc, host_desc, size, alignment, hDevice, pptr)");
+        }
 
         auto pfnAllocShared = context.zeDdiTable.Mem.pfnAllocShared;
 
@@ -14434,7 +20247,11 @@ namespace validation_layer
         void** pptr                                     ///< [out] pointer to device allocation
         )
     {
-        context.logger->log_trace("zeMemAllocDevice(hContext, device_desc, size, alignment, hDevice, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemAllocDevice(hContext, device_desc, size, alignment, hDevice, pptr);
+        } else {
+            context.logger->log_trace("zeMemAllocDevice(hContext, device_desc, size, alignment, hDevice, pptr)");
+        }
 
         auto pfnAllocDevice = context.zeDdiTable.Mem.pfnAllocDevice;
 
@@ -14481,7 +20298,11 @@ namespace validation_layer
         void** pptr                                     ///< [out] pointer to host allocation
         )
     {
-        context.logger->log_trace("zeMemAllocHost(hContext, host_desc, size, alignment, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemAllocHost(hContext, host_desc, size, alignment, pptr);
+        } else {
+            context.logger->log_trace("zeMemAllocHost(hContext, host_desc, size, alignment, pptr)");
+        }
 
         auto pfnAllocHost = context.zeDdiTable.Mem.pfnAllocHost;
 
@@ -14523,7 +20344,11 @@ namespace validation_layer
         void* ptr                                       ///< [in][release] pointer to memory to free
         )
     {
-        context.logger->log_trace("zeMemFree(hContext, ptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemFree(hContext, ptr);
+        } else {
+            context.logger->log_trace("zeMemFree(hContext, ptr)");
+        }
 
         auto pfnFree = context.zeDdiTable.Mem.pfnFree;
 
@@ -14567,7 +20392,11 @@ namespace validation_layer
         ze_device_handle_t* phDevice                    ///< [out][optional] device associated with this allocation
         )
     {
-        context.logger->log_trace("zeMemGetAllocProperties(hContext, ptr, pMemAllocProperties, phDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetAllocProperties(hContext, ptr, pMemAllocProperties, phDevice);
+        } else {
+            context.logger->log_trace("zeMemGetAllocProperties(hContext, ptr, pMemAllocProperties, phDevice)");
+        }
 
         auto pfnGetAllocProperties = context.zeDdiTable.Mem.pfnGetAllocProperties;
 
@@ -14611,7 +20440,11 @@ namespace validation_layer
         size_t* pSize                                   ///< [in,out][optional] size of the allocation
         )
     {
-        context.logger->log_trace("zeMemGetAddressRange(hContext, ptr, pBase, pSize)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetAddressRange(hContext, ptr, pBase, pSize);
+        } else {
+            context.logger->log_trace("zeMemGetAddressRange(hContext, ptr, pBase, pSize)");
+        }
 
         auto pfnGetAddressRange = context.zeDdiTable.Mem.pfnGetAddressRange;
 
@@ -14654,7 +20487,11 @@ namespace validation_layer
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
         )
     {
-        context.logger->log_trace("zeMemGetIpcHandle(hContext, ptr, pIpcHandle)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetIpcHandle(hContext, ptr, pIpcHandle);
+        } else {
+            context.logger->log_trace("zeMemGetIpcHandle(hContext, ptr, pIpcHandle)");
+        }
 
         auto pfnGetIpcHandle = context.zeDdiTable.Mem.pfnGetIpcHandle;
 
@@ -14701,7 +20538,11 @@ namespace validation_layer
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
         )
     {
-        context.logger->log_trace("zeMemGetIpcHandleFromFileDescriptorExp(hContext, handle, pIpcHandle)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetIpcHandleFromFileDescriptorExp(hContext, handle, pIpcHandle);
+        } else {
+            context.logger->log_trace("zeMemGetIpcHandleFromFileDescriptorExp(hContext, handle, pIpcHandle)");
+        }
 
         auto pfnGetIpcHandleFromFileDescriptorExp = context.zeDdiTable.MemExp.pfnGetIpcHandleFromFileDescriptorExp;
 
@@ -14748,7 +20589,11 @@ namespace validation_layer
         uint64_t* pHandle                               ///< [out] Returned file descriptor
         )
     {
-        context.logger->log_trace("zeMemGetFileDescriptorFromIpcHandleExp(hContext, ipcHandle, pHandle)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetFileDescriptorFromIpcHandleExp(hContext, ipcHandle, pHandle);
+        } else {
+            context.logger->log_trace("zeMemGetFileDescriptorFromIpcHandleExp(hContext, ipcHandle, pHandle)");
+        }
 
         auto pfnGetFileDescriptorFromIpcHandleExp = context.zeDdiTable.MemExp.pfnGetFileDescriptorFromIpcHandleExp;
 
@@ -14794,7 +20639,11 @@ namespace validation_layer
         ze_ipc_mem_handle_t handle                      ///< [in] IPC memory handle
         )
     {
-        context.logger->log_trace("zeMemPutIpcHandle(hContext, handle)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemPutIpcHandle(hContext, handle);
+        } else {
+            context.logger->log_trace("zeMemPutIpcHandle(hContext, handle)");
+        }
 
         auto pfnPutIpcHandle = context.zeDdiTable.Mem.pfnPutIpcHandle;
 
@@ -14840,7 +20689,11 @@ namespace validation_layer
         void** pptr                                     ///< [out] pointer to device allocation in this process
         )
     {
-        context.logger->log_trace("zeMemOpenIpcHandle(hContext, hDevice, handle, flags, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemOpenIpcHandle(hContext, hDevice, handle, flags, pptr);
+        } else {
+            context.logger->log_trace("zeMemOpenIpcHandle(hContext, hDevice, handle, flags, pptr)");
+        }
 
         auto pfnOpenIpcHandle = context.zeDdiTable.Mem.pfnOpenIpcHandle;
 
@@ -14882,7 +20735,11 @@ namespace validation_layer
         const void* ptr                                 ///< [in][release] pointer to device allocation in this process
         )
     {
-        context.logger->log_trace("zeMemCloseIpcHandle(hContext, ptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemCloseIpcHandle(hContext, ptr);
+        } else {
+            context.logger->log_trace("zeMemCloseIpcHandle(hContext, ptr)");
+        }
 
         auto pfnCloseIpcHandle = context.zeDdiTable.Mem.pfnCloseIpcHandle;
 
@@ -14928,7 +20785,11 @@ namespace validation_layer
                                                         ///< Must be 0 (default) or a valid combination of ::ze_memory_atomic_attr_exp_flag_t.
         )
     {
-        context.logger->log_trace("zeMemSetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, attr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemSetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, attr);
+        } else {
+            context.logger->log_trace("zeMemSetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, attr)");
+        }
 
         auto pfnSetAtomicAccessAttributeExp = context.zeDdiTable.MemExp.pfnSetAtomicAccessAttributeExp;
 
@@ -14973,7 +20834,11 @@ namespace validation_layer
         ze_memory_atomic_attr_exp_flags_t* pAttr        ///< [out] Atomic access attributes for the specified range
         )
     {
-        context.logger->log_trace("zeMemGetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, pAttr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, pAttr);
+        } else {
+            context.logger->log_trace("zeMemGetAtomicAccessAttributeExp(hContext, hDevice, ptr, size, pAttr)");
+        }
 
         auto pfnGetAtomicAccessAttributeExp = context.zeDdiTable.MemExp.pfnGetAtomicAccessAttributeExp;
 
@@ -15022,7 +20887,11 @@ namespace validation_layer
         ze_module_build_log_handle_t* phBuildLog        ///< [out][optional] pointer to handle of module's build log.
         )
     {
-        context.logger->log_trace("zeModuleCreate(hContext, hDevice, desc, phModule, phBuildLog)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleCreate(hContext, hDevice, desc, phModule, phBuildLog);
+        } else {
+            context.logger->log_trace("zeModuleCreate(hContext, hDevice, desc, phModule, phBuildLog)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Module.pfnCreate;
 
@@ -15077,7 +20946,11 @@ namespace validation_layer
         ze_module_handle_t hModule                      ///< [in][release] handle of the module
         )
     {
-        context.logger->log_trace("zeModuleDestroy(hModule)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleDestroy(hModule);
+        } else {
+            context.logger->log_trace("zeModuleDestroy(hModule)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Module.pfnDestroy;
 
@@ -15121,7 +20994,11 @@ namespace validation_layer
         ze_module_build_log_handle_t* phLinkLog         ///< [out][optional] pointer to handle of dynamic link log.
         )
     {
-        context.logger->log_trace("zeModuleDynamicLink(numModules, phModulesLocal, phLinkLog)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleDynamicLink(numModules, phModules, phLinkLog);
+        } else {
+            context.logger->log_trace("zeModuleDynamicLink(numModules, phModulesLocal, phLinkLog)");
+        }
 
         auto pfnDynamicLink = context.zeDdiTable.Module.pfnDynamicLink;
 
@@ -15162,7 +21039,11 @@ namespace validation_layer
         ze_module_build_log_handle_t hModuleBuildLog    ///< [in][release] handle of the module build log object.
         )
     {
-        context.logger->log_trace("zeModuleBuildLogDestroy(hModuleBuildLog)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleBuildLogDestroy(hModuleBuildLog);
+        } else {
+            context.logger->log_trace("zeModuleBuildLogDestroy(hModuleBuildLog)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.ModuleBuildLog.pfnDestroy;
 
@@ -15205,7 +21086,11 @@ namespace validation_layer
         char* pBuildLog                                 ///< [in,out][optional] pointer to null-terminated string of the log.
         )
     {
-        context.logger->log_trace("zeModuleBuildLogGetString(hModuleBuildLog, pSize, pBuildLog)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleBuildLogGetString(hModuleBuildLog, pSize, pBuildLog);
+        } else {
+            context.logger->log_trace("zeModuleBuildLogGetString(hModuleBuildLog, pSize, pBuildLog)");
+        }
 
         auto pfnGetString = context.zeDdiTable.ModuleBuildLog.pfnGetString;
 
@@ -15248,7 +21133,11 @@ namespace validation_layer
         uint8_t* pModuleNativeBinary                    ///< [in,out][optional] byte pointer to native binary
         )
     {
-        context.logger->log_trace("zeModuleGetNativeBinary(hModule, pSize, pModuleNativeBinary)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetNativeBinary(hModule, pSize, pModuleNativeBinary);
+        } else {
+            context.logger->log_trace("zeModuleGetNativeBinary(hModule, pSize, pModuleNativeBinary)");
+        }
 
         auto pfnGetNativeBinary = context.zeDdiTable.Module.pfnGetNativeBinary;
 
@@ -15292,7 +21181,11 @@ namespace validation_layer
         void** pptr                                     ///< [in,out][optional] device visible pointer
         )
     {
-        context.logger->log_trace("zeModuleGetGlobalPointer(hModule, pGlobalName, pSize, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetGlobalPointer(hModule, pGlobalName, pSize, pptr);
+        } else {
+            context.logger->log_trace("zeModuleGetGlobalPointer(hModule, pGlobalName, pSize, pptr)");
+        }
 
         auto pfnGetGlobalPointer = context.zeDdiTable.Module.pfnGetGlobalPointer;
 
@@ -15341,7 +21234,11 @@ namespace validation_layer
                                                         ///< only retrieve that number of names.
         )
     {
-        context.logger->log_trace("zeModuleGetKernelNames(hModule, pCount, pNames)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetKernelNames(hModule, pCount, pNames);
+        } else {
+            context.logger->log_trace("zeModuleGetKernelNames(hModule, pCount, pNames)");
+        }
 
         auto pfnGetKernelNames = context.zeDdiTable.Module.pfnGetKernelNames;
 
@@ -15365,6 +21262,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeModuleGetKernelNames(result, hModule, pCount, pNames);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetKernelNames( hModule, pCount, pNames );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -15372,7 +21271,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeModuleGetKernelNames(result, hModule, pCount, pNames);
         }
 
-        return logAndPropagateResult_zeModuleGetKernelNames(driver_result, hModule, pCount, pNames);
+        return logAndPropagateResult_zeModuleGetKernelNames(driver_result, hModule, pCount, pNames, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -15383,7 +21282,11 @@ namespace validation_layer
         ze_module_properties_t* pModuleProperties       ///< [in,out] query result for module properties.
         )
     {
-        context.logger->log_trace("zeModuleGetProperties(hModule, pModuleProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetProperties(hModule, pModuleProperties);
+        } else {
+            context.logger->log_trace("zeModuleGetProperties(hModule, pModuleProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.Module.pfnGetProperties;
 
@@ -15425,7 +21328,11 @@ namespace validation_layer
         ze_device_handle_t* phDevice                    ///< [out] handle of the device the module was created for
         )
     {
-        context.logger->log_trace("zeModuleGetDeviceHandle(hModule, phDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetDeviceHandle(hModule, phDevice);
+        } else {
+            context.logger->log_trace("zeModuleGetDeviceHandle(hModule, phDevice)");
+        }
 
         auto pfnGetDeviceHandle = context.zeDdiTable.Module.pfnGetDeviceHandle;
 
@@ -15469,7 +21376,11 @@ namespace validation_layer
         ze_module_compatibility_properties_t* pCompatibilityProperties  ///< [in,out] pointer to module compatibility properties
         )
     {
-        context.logger->log_trace("zeModuleCheckCompatibility(hContext, hDevice, desc, pCompatibilityProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleCheckCompatibility(hContext, hDevice, desc, pCompatibilityProperties);
+        } else {
+            context.logger->log_trace("zeModuleCheckCompatibility(hContext, hDevice, desc, pCompatibilityProperties)");
+        }
 
         auto pfnCheckCompatibility = context.zeDdiTable.Module.pfnCheckCompatibility;
 
@@ -15512,7 +21423,11 @@ namespace validation_layer
         ze_kernel_handle_t* phKernel                    ///< [out] handle of the Function object
         )
     {
-        context.logger->log_trace("zeKernelCreate(hModule, desc, phKernel)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelCreate(hModule, desc, phKernel);
+        } else {
+            context.logger->log_trace("zeKernelCreate(hModule, desc, phKernel)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Kernel.pfnCreate;
 
@@ -15562,7 +21477,11 @@ namespace validation_layer
         ze_kernel_handle_t hKernel                      ///< [in][release] handle of the kernel object
         )
     {
-        context.logger->log_trace("zeKernelDestroy(hKernel)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelDestroy(hKernel);
+        } else {
+            context.logger->log_trace("zeKernelDestroy(hKernel)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Kernel.pfnDestroy;
 
@@ -15605,7 +21524,11 @@ namespace validation_layer
         void** pfnFunction                              ///< [out] pointer to function.
         )
     {
-        context.logger->log_trace("zeModuleGetFunctionPointer(hModule, pFunctionName, pfnFunction)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleGetFunctionPointer(hModule, pFunctionName, pfnFunction);
+        } else {
+            context.logger->log_trace("zeModuleGetFunctionPointer(hModule, pFunctionName, pfnFunction)");
+        }
 
         auto pfnGetFunctionPointer = context.zeDdiTable.Module.pfnGetFunctionPointer;
 
@@ -15649,7 +21572,11 @@ namespace validation_layer
         uint32_t groupSizeZ                             ///< [in] group size for Z dimension to use for this kernel
         )
     {
-        context.logger->log_trace("zeKernelSetGroupSize(hKernel, groupSizeX, groupSizeY, groupSizeZ)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSetGroupSize(hKernel, groupSizeX, groupSizeY, groupSizeZ);
+        } else {
+            context.logger->log_trace("zeKernelSetGroupSize(hKernel, groupSizeX, groupSizeY, groupSizeZ)");
+        }
 
         auto pfnSetGroupSize = context.zeDdiTable.Kernel.pfnSetGroupSize;
 
@@ -15696,7 +21623,11 @@ namespace validation_layer
         uint32_t* groupSizeZ                            ///< [out] recommended size of group for Z dimension
         )
     {
-        context.logger->log_trace("zeKernelSuggestGroupSize(hKernel, globalSizeX, globalSizeY, globalSizeZ, groupSizeX, groupSizeY, groupSizeZ)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSuggestGroupSize(hKernel, globalSizeX, globalSizeY, globalSizeZ, groupSizeX, groupSizeY, groupSizeZ);
+        } else {
+            context.logger->log_trace("zeKernelSuggestGroupSize(hKernel, globalSizeX, globalSizeY, globalSizeZ, groupSizeX, groupSizeY, groupSizeZ)");
+        }
 
         auto pfnSuggestGroupSize = context.zeDdiTable.Kernel.pfnSuggestGroupSize;
 
@@ -15738,7 +21669,11 @@ namespace validation_layer
         uint32_t* totalGroupCount                       ///< [out] recommended total group count.
         )
     {
-        context.logger->log_trace("zeKernelSuggestMaxCooperativeGroupCount(hKernel, totalGroupCount)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSuggestMaxCooperativeGroupCount(hKernel, totalGroupCount);
+        } else {
+            context.logger->log_trace("zeKernelSuggestMaxCooperativeGroupCount(hKernel, totalGroupCount)");
+        }
 
         auto pfnSuggestMaxCooperativeGroupCount = context.zeDdiTable.Kernel.pfnSuggestMaxCooperativeGroupCount;
 
@@ -15783,7 +21718,11 @@ namespace validation_layer
                                                         ///< null then argument value is considered null.
         )
     {
-        context.logger->log_trace("zeKernelSetArgumentValue(hKernel, argIndex, argSize, pArgValue)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSetArgumentValue(hKernel, argIndex, argSize, pArgValue);
+        } else {
+            context.logger->log_trace("zeKernelSetArgumentValue(hKernel, argIndex, argSize, pArgValue)");
+        }
 
         auto pfnSetArgumentValue = context.zeDdiTable.Kernel.pfnSetArgumentValue;
 
@@ -15825,7 +21764,11 @@ namespace validation_layer
         ze_kernel_indirect_access_flags_t flags         ///< [in] kernel indirect access flags
         )
     {
-        context.logger->log_trace("zeKernelSetIndirectAccess(hKernel, flags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSetIndirectAccess(hKernel, flags);
+        } else {
+            context.logger->log_trace("zeKernelSetIndirectAccess(hKernel, flags)");
+        }
 
         auto pfnSetIndirectAccess = context.zeDdiTable.Kernel.pfnSetIndirectAccess;
 
@@ -15867,7 +21810,11 @@ namespace validation_layer
         ze_kernel_indirect_access_flags_t* pFlags       ///< [out] query result for kernel indirect access flags.
         )
     {
-        context.logger->log_trace("zeKernelGetIndirectAccess(hKernel, pFlags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetIndirectAccess(hKernel, pFlags);
+        } else {
+            context.logger->log_trace("zeKernelGetIndirectAccess(hKernel, pFlags)");
+        }
 
         auto pfnGetIndirectAccess = context.zeDdiTable.Kernel.pfnGetIndirectAccess;
 
@@ -15921,7 +21868,11 @@ namespace validation_layer
                                                         ///< create your own char *pString and then pass to this API with &pString.
         )
     {
-        context.logger->log_trace("zeKernelGetSourceAttributes(hKernel, pSize, pString)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetSourceAttributes(hKernel, pSize, pString);
+        } else {
+            context.logger->log_trace("zeKernelGetSourceAttributes(hKernel, pSize, pString)");
+        }
 
         auto pfnGetSourceAttributes = context.zeDdiTable.Kernel.pfnGetSourceAttributes;
 
@@ -15964,7 +21915,11 @@ namespace validation_layer
                                                         ///< must be 0 (default configuration) or a valid combination of ::ze_cache_config_flag_t.
         )
     {
-        context.logger->log_trace("zeKernelSetCacheConfig(hKernel, flags)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSetCacheConfig(hKernel, flags);
+        } else {
+            context.logger->log_trace("zeKernelSetCacheConfig(hKernel, flags)");
+        }
 
         auto pfnSetCacheConfig = context.zeDdiTable.Kernel.pfnSetCacheConfig;
 
@@ -16006,7 +21961,11 @@ namespace validation_layer
         ze_kernel_properties_t* pKernelProperties       ///< [in,out] query result for kernel properties.
         )
     {
-        context.logger->log_trace("zeKernelGetProperties(hKernel, pKernelProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetProperties(hKernel, pKernelProperties);
+        } else {
+            context.logger->log_trace("zeKernelGetProperties(hKernel, pKernelProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.Kernel.pfnGetProperties;
 
@@ -16050,7 +22009,11 @@ namespace validation_layer
         char* pName                                     ///< [in,out][optional] char pointer to kernel name.
         )
     {
-        context.logger->log_trace("zeKernelGetName(hKernel, pSize, pName)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetName(hKernel, pSize, pName);
+        } else {
+            context.logger->log_trace("zeKernelGetName(hKernel, pSize, pName)");
+        }
 
         auto pfnGetName = context.zeDdiTable.Kernel.pfnGetName;
 
@@ -16092,7 +22055,11 @@ namespace validation_layer
         ze_module_handle_t* phModule                    ///< [out] handle of the module the kernel was created from
         )
     {
-        context.logger->log_trace("zeKernelGetModuleHandle(hKernel, phModule)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetModuleHandle(hKernel, phModule);
+        } else {
+            context.logger->log_trace("zeKernelGetModuleHandle(hKernel, phModule)");
+        }
 
         auto pfnGetModuleHandle = context.zeDdiTable.Kernel.pfnGetModuleHandle;
 
@@ -16140,7 +22107,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchKernel = context.zeDdiTable.CommandList.pfnAppendLaunchKernel;
 
@@ -16189,7 +22160,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchKernelWithParameters(hCommandList, hKernel, pGroupCounts, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchKernelWithParameters(hCommandList, hKernel, pGroupCounts, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchKernelWithParameters(hCommandList, hKernel, pGroupCounts, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchKernelWithParameters = context.zeDdiTable.CommandList.pfnAppendLaunchKernelWithParameters;
 
@@ -16240,7 +22215,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchKernelWithArguments(hCommandList, hKernel, groupCounts, groupSizes, pArguments, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchKernelWithArguments(hCommandList, hKernel, groupCounts, groupSizes, pArguments, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchKernelWithArguments(hCommandList, hKernel, groupCounts, groupSizes, pArguments, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchKernelWithArguments = context.zeDdiTable.CommandList.pfnAppendLaunchKernelWithArguments;
 
@@ -16288,7 +22267,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchCooperativeKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchCooperativeKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchCooperativeKernel(hCommandList, hKernel, pLaunchFuncArgs, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchCooperativeKernel = context.zeDdiTable.CommandList.pfnAppendLaunchCooperativeKernel;
 
@@ -16337,7 +22320,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchKernelIndirect(hCommandList, hKernel, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchKernelIndirect(hCommandList, hKernel, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchKernelIndirect(hCommandList, hKernel, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchKernelIndirect = context.zeDdiTable.CommandList.pfnAppendLaunchKernelIndirect;
 
@@ -16390,7 +22377,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendLaunchMultipleKernelsIndirect(hCommandList, numKernels, phKernelsLocal, pCountBuffer, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendLaunchMultipleKernelsIndirect(hCommandList, numKernels, phKernels, pCountBuffer, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendLaunchMultipleKernelsIndirect(hCommandList, numKernels, phKernelsLocal, pCountBuffer, pLaunchArgumentsBuffer, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendLaunchMultipleKernelsIndirect = context.zeDdiTable.CommandList.pfnAppendLaunchMultipleKernelsIndirect;
 
@@ -16434,7 +22425,11 @@ namespace validation_layer
         size_t size                                     ///< [in] size in bytes to make resident
         )
     {
-        context.logger->log_trace("zeContextMakeMemoryResident(hContext, hDevice, ptr, size)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextMakeMemoryResident(hContext, hDevice, ptr, size);
+        } else {
+            context.logger->log_trace("zeContextMakeMemoryResident(hContext, hDevice, ptr, size)");
+        }
 
         auto pfnMakeMemoryResident = context.zeDdiTable.Context.pfnMakeMemoryResident;
 
@@ -16478,7 +22473,11 @@ namespace validation_layer
         size_t size                                     ///< [in] size in bytes to evict
         )
     {
-        context.logger->log_trace("zeContextEvictMemory(hContext, hDevice, ptr, size)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextEvictMemory(hContext, hDevice, ptr, size);
+        } else {
+            context.logger->log_trace("zeContextEvictMemory(hContext, hDevice, ptr, size)");
+        }
 
         auto pfnEvictMemory = context.zeDdiTable.Context.pfnEvictMemory;
 
@@ -16521,7 +22520,11 @@ namespace validation_layer
         ze_image_handle_t hImage                        ///< [in] handle of image to make resident
         )
     {
-        context.logger->log_trace("zeContextMakeImageResident(hContext, hDevice, hImage)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextMakeImageResident(hContext, hDevice, hImage);
+        } else {
+            context.logger->log_trace("zeContextMakeImageResident(hContext, hDevice, hImage)");
+        }
 
         auto pfnMakeImageResident = context.zeDdiTable.Context.pfnMakeImageResident;
 
@@ -16564,7 +22567,11 @@ namespace validation_layer
         ze_image_handle_t hImage                        ///< [in] handle of image to make evict
         )
     {
-        context.logger->log_trace("zeContextEvictImage(hContext, hDevice, hImage)");
+        if (context.logInputArgs) {
+            logInputArgs_zeContextEvictImage(hContext, hDevice, hImage);
+        } else {
+            context.logger->log_trace("zeContextEvictImage(hContext, hDevice, hImage)");
+        }
 
         auto pfnEvictImage = context.zeDdiTable.Context.pfnEvictImage;
 
@@ -16608,7 +22615,11 @@ namespace validation_layer
         ze_sampler_handle_t* phSampler                  ///< [out] handle of the sampler
         )
     {
-        context.logger->log_trace("zeSamplerCreate(hContext, hDevice, desc, phSampler)");
+        if (context.logInputArgs) {
+            logInputArgs_zeSamplerCreate(hContext, hDevice, desc, phSampler);
+        } else {
+            context.logger->log_trace("zeSamplerCreate(hContext, hDevice, desc, phSampler)");
+        }
 
         auto pfnCreate = context.zeDdiTable.Sampler.pfnCreate;
 
@@ -16658,7 +22669,11 @@ namespace validation_layer
         ze_sampler_handle_t hSampler                    ///< [in][release] handle of the sampler
         )
     {
-        context.logger->log_trace("zeSamplerDestroy(hSampler)");
+        if (context.logInputArgs) {
+            logInputArgs_zeSamplerDestroy(hSampler);
+        } else {
+            context.logger->log_trace("zeSamplerDestroy(hSampler)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.Sampler.pfnDestroy;
 
@@ -16703,7 +22718,11 @@ namespace validation_layer
         void** pptr                                     ///< [out] pointer to virtual reservation.
         )
     {
-        context.logger->log_trace("zeVirtualMemReserve(hContext, pStart, size, pptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemReserve(hContext, pStart, size, pptr);
+        } else {
+            context.logger->log_trace("zeVirtualMemReserve(hContext, pStart, size, pptr)");
+        }
 
         auto pfnReserve = context.zeDdiTable.VirtualMem.pfnReserve;
 
@@ -16746,7 +22765,11 @@ namespace validation_layer
         size_t size                                     ///< [in] size in bytes to free; must be page aligned.
         )
     {
-        context.logger->log_trace("zeVirtualMemFree(hContext, ptr, size)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemFree(hContext, ptr, size);
+        } else {
+            context.logger->log_trace("zeVirtualMemFree(hContext, ptr, size)");
+        }
 
         auto pfnFree = context.zeDdiTable.VirtualMem.pfnFree;
 
@@ -16791,7 +22814,11 @@ namespace validation_layer
                                                         ///< alignments.
         )
     {
-        context.logger->log_trace("zeVirtualMemQueryPageSize(hContext, hDevice, size, pagesize)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemQueryPageSize(hContext, hDevice, size, pagesize);
+        } else {
+            context.logger->log_trace("zeVirtualMemQueryPageSize(hContext, hDevice, size, pagesize)");
+        }
 
         auto pfnQueryPageSize = context.zeDdiTable.VirtualMem.pfnQueryPageSize;
 
@@ -16834,7 +22861,11 @@ namespace validation_layer
         ze_physical_mem_properties_t* pMemProperties    ///< [in,out] pointer to physical memory properties structure.
         )
     {
-        context.logger->log_trace("zePhysicalMemGetProperties(hContext, hPhysicalMem, pMemProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zePhysicalMemGetProperties(hContext, hPhysicalMem, pMemProperties);
+        } else {
+            context.logger->log_trace("zePhysicalMemGetProperties(hContext, hPhysicalMem, pMemProperties)");
+        }
 
         auto pfnGetProperties = context.zeDdiTable.PhysicalMem.pfnGetProperties;
 
@@ -16879,7 +22910,11 @@ namespace validation_layer
         ze_physical_mem_handle_t* phPhysicalMemory      ///< [out] pointer to handle of physical memory object created
         )
     {
-        context.logger->log_trace("zePhysicalMemCreate(hContext, hDevice, desc, phPhysicalMemory)");
+        if (context.logInputArgs) {
+            logInputArgs_zePhysicalMemCreate(hContext, hDevice, desc, phPhysicalMemory);
+        } else {
+            context.logger->log_trace("zePhysicalMemCreate(hContext, hDevice, desc, phPhysicalMemory)");
+        }
 
         auto pfnCreate = context.zeDdiTable.PhysicalMem.pfnCreate;
 
@@ -16930,7 +22965,11 @@ namespace validation_layer
         ze_physical_mem_handle_t hPhysicalMemory        ///< [in][release] handle of physical memory object to destroy
         )
     {
-        context.logger->log_trace("zePhysicalMemDestroy(hContext, hPhysicalMemory)");
+        if (context.logInputArgs) {
+            logInputArgs_zePhysicalMemDestroy(hContext, hPhysicalMemory);
+        } else {
+            context.logger->log_trace("zePhysicalMemDestroy(hContext, hPhysicalMemory)");
+        }
 
         auto pfnDestroy = context.zeDdiTable.PhysicalMem.pfnDestroy;
 
@@ -16979,7 +23018,11 @@ namespace validation_layer
                                                         ///< range.
         )
     {
-        context.logger->log_trace("zeVirtualMemMap(hContext, ptr, size, hPhysicalMemory, offset, access)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemMap(hContext, ptr, size, hPhysicalMemory, offset, access);
+        } else {
+            context.logger->log_trace("zeVirtualMemMap(hContext, ptr, size, hPhysicalMemory, offset, access)");
+        }
 
         auto pfnMap = context.zeDdiTable.VirtualMem.pfnMap;
 
@@ -17022,7 +23065,11 @@ namespace validation_layer
         size_t size                                     ///< [in] size in bytes to unmap; must be page aligned.
         )
     {
-        context.logger->log_trace("zeVirtualMemUnmap(hContext, ptr, size)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemUnmap(hContext, ptr, size);
+        } else {
+            context.logger->log_trace("zeVirtualMemUnmap(hContext, ptr, size)");
+        }
 
         auto pfnUnmap = context.zeDdiTable.VirtualMem.pfnUnmap;
 
@@ -17067,7 +23114,11 @@ namespace validation_layer
                                                         ///< range.
         )
     {
-        context.logger->log_trace("zeVirtualMemSetAccessAttribute(hContext, ptr, size, access)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemSetAccessAttribute(hContext, ptr, size, access);
+        } else {
+            context.logger->log_trace("zeVirtualMemSetAccessAttribute(hContext, ptr, size, access)");
+        }
 
         auto pfnSetAccessAttribute = context.zeDdiTable.VirtualMem.pfnSetAccessAttribute;
 
@@ -17113,7 +23164,11 @@ namespace validation_layer
                                                         ///< that shares same access attribute.
         )
     {
-        context.logger->log_trace("zeVirtualMemGetAccessAttribute(hContext, ptr, size, access, outSize)");
+        if (context.logInputArgs) {
+            logInputArgs_zeVirtualMemGetAccessAttribute(hContext, ptr, size, access, outSize);
+        } else {
+            context.logger->log_trace("zeVirtualMemGetAccessAttribute(hContext, ptr, size, access, outSize)");
+        }
 
         auto pfnGetAccessAttribute = context.zeDdiTable.VirtualMem.pfnGetAccessAttribute;
 
@@ -17157,7 +23212,11 @@ namespace validation_layer
         uint32_t offsetZ                                ///< [in] global offset for Z dimension to use for this kernel
         )
     {
-        context.logger->log_trace("zeKernelSetGlobalOffsetExp(hKernel, offsetX, offsetY, offsetZ)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSetGlobalOffsetExp(hKernel, offsetX, offsetY, offsetZ);
+        } else {
+            context.logger->log_trace("zeKernelSetGlobalOffsetExp(hKernel, offsetX, offsetY, offsetZ)");
+        }
 
         auto pfnSetGlobalOffsetExp = context.zeDdiTable.KernelExp.pfnSetGlobalOffsetExp;
 
@@ -17203,7 +23262,11 @@ namespace validation_layer
                                                         ///< shall remove prior reservation
         )
     {
-        context.logger->log_trace("zeDeviceReserveCacheExt(hDevice, cacheLevel, cacheReservationSize)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceReserveCacheExt(hDevice, cacheLevel, cacheReservationSize);
+        } else {
+            context.logger->log_trace("zeDeviceReserveCacheExt(hDevice, cacheLevel, cacheReservationSize)");
+        }
 
         auto pfnReserveCacheExt = context.zeDdiTable.Device.pfnReserveCacheExt;
 
@@ -17247,7 +23310,11 @@ namespace validation_layer
         ze_cache_ext_region_t cacheRegion               ///< [in] reservation region
         )
     {
-        context.logger->log_trace("zeDeviceSetCacheAdviceExt(hDevice, ptr, regionSize, cacheRegion)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceSetCacheAdviceExt(hDevice, ptr, regionSize, cacheRegion);
+        } else {
+            context.logger->log_trace("zeDeviceSetCacheAdviceExt(hDevice, ptr, regionSize, cacheRegion)");
+        }
 
         auto pfnSetCacheAdviceExt = context.zeDdiTable.Device.pfnSetCacheAdviceExt;
 
@@ -17297,7 +23364,11 @@ namespace validation_layer
                                                         ///< shall only retrieve that number of timestamps.
         )
     {
-        context.logger->log_trace("zeEventQueryTimestampsExp(hEvent, hDevice, pCount, pTimestamps)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventQueryTimestampsExp(hEvent, hDevice, pCount, pTimestamps);
+        } else {
+            context.logger->log_trace("zeEventQueryTimestampsExp(hEvent, hDevice, pCount, pTimestamps)");
+        }
 
         auto pfnQueryTimestampsExp = context.zeDdiTable.EventExp.pfnQueryTimestampsExp;
 
@@ -17321,6 +23392,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeEventQueryTimestampsExp(result, hEvent, hDevice, pCount, pTimestamps);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnQueryTimestampsExp( hEvent, hDevice, pCount, pTimestamps );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -17328,7 +23401,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeEventQueryTimestampsExp(result, hEvent, hDevice, pCount, pTimestamps);
         }
 
-        return logAndPropagateResult_zeEventQueryTimestampsExp(driver_result, hEvent, hDevice, pCount, pTimestamps);
+        return logAndPropagateResult_zeEventQueryTimestampsExp(driver_result, hEvent, hDevice, pCount, pTimestamps, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -17339,7 +23412,11 @@ namespace validation_layer
         ze_image_memory_properties_exp_t* pMemoryProperties ///< [in,out] query result for image memory properties.
         )
     {
-        context.logger->log_trace("zeImageGetMemoryPropertiesExp(hImage, pMemoryProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageGetMemoryPropertiesExp(hImage, pMemoryProperties);
+        } else {
+            context.logger->log_trace("zeImageGetMemoryPropertiesExp(hImage, pMemoryProperties)");
+        }
 
         auto pfnGetMemoryPropertiesExp = context.zeDdiTable.ImageExp.pfnGetMemoryPropertiesExp;
 
@@ -17388,7 +23465,11 @@ namespace validation_layer
         ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
         )
     {
-        context.logger->log_trace("zeImageViewCreateExt(hContext, hDevice, desc, hImage, phImageView)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageViewCreateExt(hContext, hDevice, desc, hImage, phImageView);
+        } else {
+            context.logger->log_trace("zeImageViewCreateExt(hContext, hDevice, desc, hImage, phImageView)");
+        }
 
         auto pfnViewCreateExt = context.zeDdiTable.Image.pfnViewCreateExt;
 
@@ -17442,7 +23523,11 @@ namespace validation_layer
         ze_image_handle_t* phImageView                  ///< [out] pointer to handle of image object created for view
         )
     {
-        context.logger->log_trace("zeImageViewCreateExp(hContext, hDevice, desc, hImage, phImageView)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageViewCreateExp(hContext, hDevice, desc, hImage, phImageView);
+        } else {
+            context.logger->log_trace("zeImageViewCreateExp(hContext, hDevice, desc, hImage, phImageView)");
+        }
 
         auto pfnViewCreateExp = context.zeDdiTable.ImageExp.pfnViewCreateExp;
 
@@ -17493,7 +23578,11 @@ namespace validation_layer
         ze_scheduling_hint_exp_desc_t* pHint            ///< [in] pointer to kernel scheduling hint descriptor
         )
     {
-        context.logger->log_trace("zeKernelSchedulingHintExp(hKernel, pHint)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelSchedulingHintExp(hKernel, pHint);
+        } else {
+            context.logger->log_trace("zeKernelSchedulingHintExp(hKernel, pHint)");
+        }
 
         auto pfnSchedulingHintExp = context.zeDdiTable.KernelExp.pfnSchedulingHintExp;
 
@@ -17535,7 +23624,11 @@ namespace validation_layer
         ze_pci_ext_properties_t* pPciProperties         ///< [in,out] returns the PCI properties of the device.
         )
     {
-        context.logger->log_trace("zeDevicePciGetPropertiesExt(hDevice, pPciProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDevicePciGetPropertiesExt(hDevice, pPciProperties);
+        } else {
+            context.logger->log_trace("zeDevicePciGetPropertiesExt(hDevice, pPciProperties)");
+        }
 
         auto pfnPciGetPropertiesExt = context.zeDdiTable.Device.pfnPciGetPropertiesExt;
 
@@ -17588,7 +23681,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopyToMemoryExt(hCommandList, dstptr, hSrcImage, pSrcRegion, destRowPitch, destSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopyToMemoryExt(hCommandList, dstptr, hSrcImage, pSrcRegion, destRowPitch, destSlicePitch, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopyToMemoryExt(hCommandList, dstptr, hSrcImage, pSrcRegion, destRowPitch, destSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopyToMemoryExt = context.zeDdiTable.CommandList.pfnAppendImageCopyToMemoryExt;
 
@@ -17641,7 +23738,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendImageCopyFromMemoryExt(hCommandList, hDstImage, srcptr, pDstRegion, srcRowPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendImageCopyFromMemoryExt(hCommandList, hDstImage, srcptr, pDstRegion, srcRowPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendImageCopyFromMemoryExt(hCommandList, hDstImage, srcptr, pDstRegion, srcRowPitch, srcSlicePitch, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendImageCopyFromMemoryExt = context.zeDdiTable.CommandList.pfnAppendImageCopyFromMemoryExt;
 
@@ -17684,7 +23785,11 @@ namespace validation_layer
         ze_image_allocation_ext_properties_t* pImageAllocProperties ///< [in,out] query result for image allocation properties
         )
     {
-        context.logger->log_trace("zeImageGetAllocPropertiesExt(hContext, hImage, pImageAllocProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageGetAllocPropertiesExt(hContext, hImage, pImageAllocProperties);
+        } else {
+            context.logger->log_trace("zeImageGetAllocPropertiesExt(hContext, hImage, pImageAllocProperties)");
+        }
 
         auto pfnGetAllocPropertiesExt = context.zeDdiTable.Image.pfnGetAllocPropertiesExt;
 
@@ -17730,7 +23835,11 @@ namespace validation_layer
                                                         ///< contain separate lists of imports, un-resolvable imports, and exports.
         )
     {
-        context.logger->log_trace("zeModuleInspectLinkageExt(pInspectDesc, numModules, phModulesLocal, phLog)");
+        if (context.logInputArgs) {
+            logInputArgs_zeModuleInspectLinkageExt(pInspectDesc, numModules, phModules, phLog);
+        } else {
+            context.logger->log_trace("zeModuleInspectLinkageExt(pInspectDesc, numModules, phModulesLocal, phLog)");
+        }
 
         auto pfnInspectLinkageExt = context.zeDdiTable.Module.pfnInspectLinkageExt;
 
@@ -17773,7 +23882,11 @@ namespace validation_layer
         void* ptr                                       ///< [in][release] pointer to memory to free
         )
     {
-        context.logger->log_trace("zeMemFreeExt(hContext, pMemFreeDesc, ptr)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemFreeExt(hContext, pMemFreeDesc, ptr);
+        } else {
+            context.logger->log_trace("zeMemFreeExt(hContext, pMemFreeDesc, ptr)");
+        }
 
         auto pfnFreeExt = context.zeDdiTable.Mem.pfnFreeExt;
 
@@ -17823,7 +23936,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of fabric vertices.
         )
     {
-        context.logger->log_trace("zeFabricVertexGetExp(hDriver, pCount, phVertices)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricVertexGetExp(hDriver, pCount, phVertices);
+        } else {
+            context.logger->log_trace("zeFabricVertexGetExp(hDriver, pCount, phVertices)");
+        }
 
         auto pfnGetExp = context.zeDdiTable.FabricVertexExp.pfnGetExp;
 
@@ -17847,6 +23964,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeFabricVertexGetExp(result, hDriver, pCount, phVertices);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetExp( hDriver, pCount, phVertices );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -17864,7 +23983,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeFabricVertexGetExp(driver_result, hDriver, pCount, phVertices);
+        return logAndPropagateResult_zeFabricVertexGetExp(driver_result, hDriver, pCount, phVertices, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -17883,7 +24002,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of sub-vertices.
         )
     {
-        context.logger->log_trace("zeFabricVertexGetSubVerticesExp(hVertex, pCount, phSubvertices)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricVertexGetSubVerticesExp(hVertex, pCount, phSubvertices);
+        } else {
+            context.logger->log_trace("zeFabricVertexGetSubVerticesExp(hVertex, pCount, phSubvertices)");
+        }
 
         auto pfnGetSubVerticesExp = context.zeDdiTable.FabricVertexExp.pfnGetSubVerticesExp;
 
@@ -17907,6 +24030,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeFabricVertexGetSubVerticesExp(result, hVertex, pCount, phSubvertices);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetSubVerticesExp( hVertex, pCount, phSubvertices );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -17924,7 +24049,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeFabricVertexGetSubVerticesExp(driver_result, hVertex, pCount, phSubvertices);
+        return logAndPropagateResult_zeFabricVertexGetSubVerticesExp(driver_result, hVertex, pCount, phSubvertices, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -17935,7 +24060,11 @@ namespace validation_layer
         ze_fabric_vertex_exp_properties_t* pVertexProperties///< [in,out] query result for fabric vertex properties
         )
     {
-        context.logger->log_trace("zeFabricVertexGetPropertiesExp(hVertex, pVertexProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricVertexGetPropertiesExp(hVertex, pVertexProperties);
+        } else {
+            context.logger->log_trace("zeFabricVertexGetPropertiesExp(hVertex, pVertexProperties)");
+        }
 
         auto pfnGetPropertiesExp = context.zeDdiTable.FabricVertexExp.pfnGetPropertiesExp;
 
@@ -17981,7 +24110,11 @@ namespace validation_layer
         ze_device_handle_t* phDevice                    ///< [out] device handle corresponding to fabric vertex
         )
     {
-        context.logger->log_trace("zeFabricVertexGetDeviceExp(hVertex, phDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricVertexGetDeviceExp(hVertex, phDevice);
+        } else {
+            context.logger->log_trace("zeFabricVertexGetDeviceExp(hVertex, phDevice)");
+        }
 
         auto pfnGetDeviceExp = context.zeDdiTable.FabricVertexExp.pfnGetDeviceExp;
 
@@ -18032,7 +24165,11 @@ namespace validation_layer
         ze_fabric_vertex_handle_t* phVertex             ///< [out] fabric vertex handle corresponding to device
         )
     {
-        context.logger->log_trace("zeDeviceGetFabricVertexExp(hDevice, phVertex)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetFabricVertexExp(hDevice, phVertex);
+        } else {
+            context.logger->log_trace("zeDeviceGetFabricVertexExp(hDevice, phVertex)");
+        }
 
         auto pfnGetFabricVertexExp = context.zeDdiTable.DeviceExp.pfnGetFabricVertexExp;
 
@@ -18092,7 +24229,11 @@ namespace validation_layer
                                                         ///< driver shall only retrieve that number of fabric edges.
         )
     {
-        context.logger->log_trace("zeFabricEdgeGetExp(hVertexA, hVertexB, pCount, phEdges)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricEdgeGetExp(hVertexA, hVertexB, pCount, phEdges);
+        } else {
+            context.logger->log_trace("zeFabricEdgeGetExp(hVertexA, hVertexB, pCount, phEdges)");
+        }
 
         auto pfnGetExp = context.zeDdiTable.FabricEdgeExp.pfnGetExp;
 
@@ -18116,6 +24257,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeFabricEdgeGetExp(result, hVertexA, hVertexB, pCount, phEdges);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetExp( hVertexA, hVertexB, pCount, phEdges );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -18133,7 +24276,7 @@ namespace validation_layer
                 }
             }
         }
-        return logAndPropagateResult_zeFabricEdgeGetExp(driver_result, hVertexA, hVertexB, pCount, phEdges);
+        return logAndPropagateResult_zeFabricEdgeGetExp(driver_result, hVertexA, hVertexB, pCount, phEdges, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -18145,7 +24288,11 @@ namespace validation_layer
         ze_fabric_vertex_handle_t* phVertexB            ///< [out] fabric vertex connected to other end of the given fabric edge.
         )
     {
-        context.logger->log_trace("zeFabricEdgeGetVerticesExp(hEdge, phVertexA, phVertexB)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricEdgeGetVerticesExp(hEdge, phVertexA, phVertexB);
+        } else {
+            context.logger->log_trace("zeFabricEdgeGetVerticesExp(hEdge, phVertexA, phVertexB)");
+        }
 
         auto pfnGetVerticesExp = context.zeDdiTable.FabricEdgeExp.pfnGetVerticesExp;
 
@@ -18201,7 +24348,11 @@ namespace validation_layer
         ze_fabric_edge_exp_properties_t* pEdgeProperties///< [in,out] query result for fabric edge properties
         )
     {
-        context.logger->log_trace("zeFabricEdgeGetPropertiesExp(hEdge, pEdgeProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeFabricEdgeGetPropertiesExp(hEdge, pEdgeProperties);
+        } else {
+            context.logger->log_trace("zeFabricEdgeGetPropertiesExp(hEdge, pEdgeProperties)");
+        }
 
         auto pfnGetPropertiesExp = context.zeDdiTable.FabricEdgeExp.pfnGetPropertiesExp;
 
@@ -18262,7 +24413,11 @@ namespace validation_layer
                                                         ///< available, the driver may only update the valid elements.
         )
     {
-        context.logger->log_trace("zeEventQueryKernelTimestampsExt(hEvent, hDevice, pCount, pResults)");
+        if (context.logInputArgs) {
+            logInputArgs_zeEventQueryKernelTimestampsExt(hEvent, hDevice, pCount, pResults);
+        } else {
+            context.logger->log_trace("zeEventQueryKernelTimestampsExt(hEvent, hDevice, pCount, pResults)");
+        }
 
         auto pfnQueryKernelTimestampsExt = context.zeDdiTable.Event.pfnQueryKernelTimestampsExt;
 
@@ -18286,6 +24441,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeEventQueryKernelTimestampsExt(result, hEvent, hDevice, pCount, pResults);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnQueryKernelTimestampsExt( hEvent, hDevice, pCount, pResults );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -18293,7 +24450,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeEventQueryKernelTimestampsExt(result, hEvent, hDevice, pCount, pResults);
         }
 
-        return logAndPropagateResult_zeEventQueryKernelTimestampsExt(driver_result, hEvent, hDevice, pCount, pResults);
+        return logAndPropagateResult_zeEventQueryKernelTimestampsExt(driver_result, hEvent, hDevice, pCount, pResults, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -18305,7 +24462,11 @@ namespace validation_layer
         ze_rtas_builder_exp_handle_t* phBuilder         ///< [out] handle of builder object
         )
     {
-        context.logger->log_trace("zeRTASBuilderCreateExp(hDriver, pDescriptor, phBuilder)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderCreateExp(hDriver, pDescriptor, phBuilder);
+        } else {
+            context.logger->log_trace("zeRTASBuilderCreateExp(hDriver, pDescriptor, phBuilder)");
+        }
 
         auto pfnCreateExp = context.zeDdiTable.RTASBuilderExp.pfnCreateExp;
 
@@ -18357,7 +24518,11 @@ namespace validation_layer
         ze_rtas_builder_exp_properties_t* pProperties   ///< [in,out] query result for builder properties
         )
     {
-        context.logger->log_trace("zeRTASBuilderGetBuildPropertiesExp(hBuilder, pBuildOpDescriptor, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderGetBuildPropertiesExp(hBuilder, pBuildOpDescriptor, pProperties);
+        } else {
+            context.logger->log_trace("zeRTASBuilderGetBuildPropertiesExp(hBuilder, pBuildOpDescriptor, pProperties)");
+        }
 
         auto pfnGetBuildPropertiesExp = context.zeDdiTable.RTASBuilderExp.pfnGetBuildPropertiesExp;
 
@@ -18404,7 +24569,11 @@ namespace validation_layer
         ze_rtas_format_exp_t rtasFormatB                ///< [in] operand B
         )
     {
-        context.logger->log_trace("zeDriverRTASFormatCompatibilityCheckExp(hDriver, rtasFormatA, rtasFormatB)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverRTASFormatCompatibilityCheckExp(hDriver, rtasFormatA, rtasFormatB);
+        } else {
+            context.logger->log_trace("zeDriverRTASFormatCompatibilityCheckExp(hDriver, rtasFormatA, rtasFormatB)");
+        }
 
         auto pfnRTASFormatCompatibilityCheckExp = context.zeDdiTable.DriverExp.pfnRTASFormatCompatibilityCheckExp;
 
@@ -18457,7 +24626,11 @@ namespace validation_layer
                                                         ///< bytes
         )
     {
-        context.logger->log_trace("zeRTASBuilderBuildExp(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderBuildExp(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes);
+        } else {
+            context.logger->log_trace("zeRTASBuilderBuildExp(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes)");
+        }
 
         auto pfnBuildExp = context.zeDdiTable.RTASBuilderExp.pfnBuildExp;
 
@@ -18498,7 +24671,11 @@ namespace validation_layer
         ze_rtas_builder_exp_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
         )
     {
-        context.logger->log_trace("zeRTASBuilderDestroyExp(hBuilder)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderDestroyExp(hBuilder);
+        } else {
+            context.logger->log_trace("zeRTASBuilderDestroyExp(hBuilder)");
+        }
 
         auto pfnDestroyExp = context.zeDdiTable.RTASBuilderExp.pfnDestroyExp;
 
@@ -18540,7 +24717,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_exp_handle_t* phParallelOperation///< [out] handle of parallel operation object
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationCreateExp(hDriver, phParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationCreateExp(hDriver, phParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationCreateExp(hDriver, phParallelOperation)");
+        }
 
         auto pfnCreateExp = context.zeDdiTable.RTASParallelOperationExp.pfnCreateExp;
 
@@ -18591,7 +24772,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_exp_properties_t* pProperties///< [in,out] query result for parallel operation properties
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationGetPropertiesExp(hParallelOperation, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationGetPropertiesExp(hParallelOperation, pProperties);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationGetPropertiesExp(hParallelOperation, pProperties)");
+        }
 
         auto pfnGetPropertiesExp = context.zeDdiTable.RTASParallelOperationExp.pfnGetPropertiesExp;
 
@@ -18636,7 +24821,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in] handle of parallel operation object
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationJoinExp(hParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationJoinExp(hParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationJoinExp(hParallelOperation)");
+        }
 
         auto pfnJoinExp = context.zeDdiTable.RTASParallelOperationExp.pfnJoinExp;
 
@@ -18677,7 +24866,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_exp_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationDestroyExp(hParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationDestroyExp(hParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationDestroyExp(hParallelOperation)");
+        }
 
         auto pfnDestroyExp = context.zeDdiTable.RTASParallelOperationExp.pfnDestroyExp;
 
@@ -18723,7 +24916,11 @@ namespace validation_layer
         size_t * rowPitch                               ///< [out] rowPitch
         )
     {
-        context.logger->log_trace("zeMemGetPitchFor2dImage(hContext, hDevice, imageWidth, imageHeight, elementSizeInBytes, rowPitch)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetPitchFor2dImage(hContext, hDevice, imageWidth, imageHeight, elementSizeInBytes, rowPitch);
+        } else {
+            context.logger->log_trace("zeMemGetPitchFor2dImage(hContext, hDevice, imageWidth, imageHeight, elementSizeInBytes, rowPitch)");
+        }
 
         auto pfnGetPitchFor2dImage = context.zeDdiTable.Mem.pfnGetPitchFor2dImage;
 
@@ -18765,7 +24962,11 @@ namespace validation_layer
         uint64_t* pDeviceOffset                         ///< [out] bindless device offset for image
         )
     {
-        context.logger->log_trace("zeImageGetDeviceOffsetExp(hImage, pDeviceOffset)");
+        if (context.logInputArgs) {
+            logInputArgs_zeImageGetDeviceOffsetExp(hImage, pDeviceOffset);
+        } else {
+            context.logger->log_trace("zeImageGetDeviceOffsetExp(hImage, pDeviceOffset)");
+        }
 
         auto pfnGetDeviceOffsetExp = context.zeDdiTable.ImageExp.pfnGetDeviceOffsetExp;
 
@@ -18811,7 +25012,11 @@ namespace validation_layer
         ze_command_list_handle_t* phClonedCommandList   ///< [out] pointer to handle of the cloned command list
         )
     {
-        context.logger->log_trace("zeCommandListCreateCloneExp(hCommandList, phClonedCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListCreateCloneExp(hCommandList, phClonedCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListCreateCloneExp(hCommandList, phClonedCommandList)");
+        }
 
         auto pfnCreateCloneExp = context.zeDdiTable.CommandListExp.pfnCreateCloneExp;
 
@@ -18872,7 +25077,11 @@ namespace validation_layer
                                                         ///< of any appended command list(s)
         )
     {
-        context.logger->log_trace("zeCommandListImmediateAppendCommandListsExp(hCommandListImmediate, numCommandLists, phCommandListsLocal, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateAppendCommandListsExp(hCommandListImmediate, numCommandLists, phCommandLists, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateAppendCommandListsExp(hCommandListImmediate, numCommandLists, phCommandListsLocal, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnImmediateAppendCommandListsExp = context.zeDdiTable.CommandListExp.pfnImmediateAppendCommandListsExp;
 
@@ -18925,7 +25134,11 @@ namespace validation_layer
                                                         ///< of any appended command list(s)
         )
     {
-        context.logger->log_trace("zeCommandListImmediateAppendCommandListsWithParameters(hCommandListImmediate, numCommandLists, phCommandListsLocal, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListImmediateAppendCommandListsWithParameters(hCommandListImmediate, numCommandLists, phCommandLists, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListImmediateAppendCommandListsWithParameters(hCommandListImmediate, numCommandLists, phCommandListsLocal, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnImmediateAppendCommandListsWithParameters = context.zeDdiTable.CommandList.pfnImmediateAppendCommandListsWithParameters;
 
@@ -18968,7 +25181,11 @@ namespace validation_layer
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
         )
     {
-        context.logger->log_trace("zeCommandListGetNextCommandIdExp(hCommandList, desc, pCommandId)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetNextCommandIdExp(hCommandList, desc, pCommandId);
+        } else {
+            context.logger->log_trace("zeCommandListGetNextCommandIdExp(hCommandList, desc, pCommandId)");
+        }
 
         auto pfnGetNextCommandIdExp = context.zeDdiTable.CommandListExp.pfnGetNextCommandIdExp;
 
@@ -19019,7 +25236,11 @@ namespace validation_layer
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
         )
     {
-        context.logger->log_trace("zeCommandListGetNextCommandIdWithKernelsExp(hCommandList, desc, numKernels, phKernelsLocal, pCommandId)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetNextCommandIdWithKernelsExp(hCommandList, desc, numKernels, phKernels, pCommandId);
+        } else {
+            context.logger->log_trace("zeCommandListGetNextCommandIdWithKernelsExp(hCommandList, desc, numKernels, phKernelsLocal, pCommandId)");
+        }
 
         auto pfnGetNextCommandIdWithKernelsExp = context.zeDdiTable.CommandListExp.pfnGetNextCommandIdWithKernelsExp;
 
@@ -19066,7 +25287,11 @@ namespace validation_layer
                                                         ///< be chained via `pNext` member
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandsExp(hCommandList, desc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandsExp(hCommandList, desc);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandsExp(hCommandList, desc)");
+        }
 
         auto pfnUpdateMutableCommandsExp = context.zeDdiTable.CommandListExp.pfnUpdateMutableCommandsExp;
 
@@ -19109,7 +25334,11 @@ namespace validation_layer
                                                         ///< mutable extension
         )
     {
-        context.logger->log_trace("zeCommandListIsMutableExp(hCommandList, pIsMutable)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListIsMutableExp(hCommandList, pIsMutable);
+        } else {
+            context.logger->log_trace("zeCommandListIsMutableExp(hCommandList, pIsMutable)");
+        }
 
         auto pfnIsMutableExp = context.zeDdiTable.CommandListExp.pfnIsMutableExp;
 
@@ -19152,7 +25381,11 @@ namespace validation_layer
         ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandSignalEventExp(hCommandList, commandId, hSignalEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandSignalEventExp(hCommandList, commandId, hSignalEvent);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandSignalEventExp(hCommandList, commandId, hSignalEvent)");
+        }
 
         auto pfnUpdateMutableCommandSignalEventExp = context.zeDdiTable.CommandListExp.pfnUpdateMutableCommandSignalEventExp;
 
@@ -19197,7 +25430,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandWaitEventsExp(hCommandList, commandId, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandWaitEventsExp(hCommandList, commandId, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandWaitEventsExp(hCommandList, commandId, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnUpdateMutableCommandWaitEventsExp = context.zeDdiTable.CommandListExp.pfnUpdateMutableCommandWaitEventsExp;
 
@@ -19242,7 +25479,11 @@ namespace validation_layer
                                                         ///< identifier to switch to
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandKernelsExp(hCommandList, numKernels, pCommandId, phKernelsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandKernelsExp(hCommandList, numKernels, pCommandId, phKernels);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandKernelsExp(hCommandList, numKernels, pCommandId, phKernelsLocal)");
+        }
 
         auto pfnUpdateMutableCommandKernelsExp = context.zeDdiTable.CommandListExp.pfnUpdateMutableCommandKernelsExp;
 
@@ -19285,7 +25526,11 @@ namespace validation_layer
         uint8_t* pKernelBinary                          ///< [in,out] pointer to storage area for GEN ISA binary function.
         )
     {
-        context.logger->log_trace("zeKernelGetBinaryExp(hKernel, pSize, pKernelBinary)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetBinaryExp(hKernel, pSize, pKernelBinary);
+        } else {
+            context.logger->log_trace("zeKernelGetBinaryExp(hKernel, pSize, pKernelBinary)");
+        }
 
         auto pfnGetBinaryExp = context.zeDdiTable.KernelExp.pfnGetBinaryExp;
 
@@ -19332,7 +25577,11 @@ namespace validation_layer
         ze_external_semaphore_ext_handle_t* phSemaphore ///< [out] The handle of the external semaphore imported.
         )
     {
-        context.logger->log_trace("zeDeviceImportExternalSemaphoreExt(hDevice, desc, phSemaphore)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceImportExternalSemaphoreExt(hDevice, desc, phSemaphore);
+        } else {
+            context.logger->log_trace("zeDeviceImportExternalSemaphoreExt(hDevice, desc, phSemaphore)");
+        }
 
         auto pfnImportExternalSemaphoreExt = context.zeDdiTable.Device.pfnImportExternalSemaphoreExt;
 
@@ -19373,7 +25622,11 @@ namespace validation_layer
         ze_external_semaphore_ext_handle_t hSemaphore   ///< [in] The handle of the external semaphore.
         )
     {
-        context.logger->log_trace("zeDeviceReleaseExternalSemaphoreExt(hSemaphore)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceReleaseExternalSemaphoreExt(hSemaphore);
+        } else {
+            context.logger->log_trace("zeDeviceReleaseExternalSemaphoreExt(hSemaphore)");
+        }
 
         auto pfnReleaseExternalSemaphoreExt = context.zeDdiTable.Device.pfnReleaseExternalSemaphoreExt;
 
@@ -19424,7 +25677,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendSignalExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphoresLocal, signalParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendSignalExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphores, signalParams, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendSignalExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphoresLocal, signalParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendSignalExternalSemaphoreExt = context.zeDdiTable.CommandList.pfnAppendSignalExternalSemaphoreExt;
 
@@ -19475,7 +25732,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendWaitExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphoresLocal, waitParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendWaitExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphores, waitParams, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendWaitExternalSemaphoreExt(hCommandList, numSemaphores, phSemaphoresLocal, waitParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendWaitExternalSemaphoreExt = context.zeDdiTable.CommandList.pfnAppendWaitExternalSemaphoreExt;
 
@@ -19526,7 +25787,11 @@ namespace validation_layer
                                                         ///< on before signaling
         )
     {
-        context.logger->log_trace("zeCommandQueueSignalExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphoresLocal, signalParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueSignalExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphores, signalParams, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandQueueSignalExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphoresLocal, signalParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnSignalExternalSemaphoreExt = context.zeDdiTable.CommandQueue.pfnSignalExternalSemaphoreExt;
 
@@ -19577,7 +25842,11 @@ namespace validation_layer
                                                         ///< on before waiting
         )
     {
-        context.logger->log_trace("zeCommandQueueWaitExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphoresLocal, waitParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueWaitExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphores, waitParams, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandQueueWaitExternalSemaphoreExt(hCommandQueue, numSemaphores, phSemaphoresLocal, waitParams, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnWaitExternalSemaphoreExt = context.zeDdiTable.CommandQueue.pfnWaitExternalSemaphoreExt;
 
@@ -19620,7 +25889,11 @@ namespace validation_layer
         ze_rtas_builder_ext_handle_t* phBuilder         ///< [out] handle of builder object
         )
     {
-        context.logger->log_trace("zeRTASBuilderCreateExt(hDriver, pDescriptor, phBuilder)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderCreateExt(hDriver, pDescriptor, phBuilder);
+        } else {
+            context.logger->log_trace("zeRTASBuilderCreateExt(hDriver, pDescriptor, phBuilder)");
+        }
 
         auto pfnCreateExt = context.zeDdiTable.RTASBuilder.pfnCreateExt;
 
@@ -19672,7 +25945,11 @@ namespace validation_layer
         ze_rtas_builder_ext_properties_t* pProperties   ///< [in,out] query result for builder properties
         )
     {
-        context.logger->log_trace("zeRTASBuilderGetBuildPropertiesExt(hBuilder, pBuildOpDescriptor, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderGetBuildPropertiesExt(hBuilder, pBuildOpDescriptor, pProperties);
+        } else {
+            context.logger->log_trace("zeRTASBuilderGetBuildPropertiesExt(hBuilder, pBuildOpDescriptor, pProperties)");
+        }
 
         auto pfnGetBuildPropertiesExt = context.zeDdiTable.RTASBuilder.pfnGetBuildPropertiesExt;
 
@@ -19715,7 +25992,11 @@ namespace validation_layer
         ze_rtas_format_ext_t rtasFormatB                ///< [in] operand B
         )
     {
-        context.logger->log_trace("zeDriverRTASFormatCompatibilityCheckExt(hDriver, rtasFormatA, rtasFormatB)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDriverRTASFormatCompatibilityCheckExt(hDriver, rtasFormatA, rtasFormatB);
+        } else {
+            context.logger->log_trace("zeDriverRTASFormatCompatibilityCheckExt(hDriver, rtasFormatA, rtasFormatB)");
+        }
 
         auto pfnRTASFormatCompatibilityCheckExt = context.zeDdiTable.Driver.pfnRTASFormatCompatibilityCheckExt;
 
@@ -19768,7 +26049,11 @@ namespace validation_layer
                                                         ///< bytes
         )
     {
-        context.logger->log_trace("zeRTASBuilderBuildExt(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderBuildExt(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes);
+        } else {
+            context.logger->log_trace("zeRTASBuilderBuildExt(hBuilder, pBuildOpDescriptor, pScratchBuffer, scratchBufferSizeBytes, pRtasBuffer, rtasBufferSizeBytes, hParallelOperation, pBuildUserPtr, pBounds, pRtasBufferSizeBytes)");
+        }
 
         auto pfnBuildExt = context.zeDdiTable.RTASBuilder.pfnBuildExt;
 
@@ -19819,7 +26104,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeRTASBuilderCommandListAppendCopyExt(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderCommandListAppendCopyExt(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeRTASBuilderCommandListAppendCopyExt(hCommandList, dstptr, srcptr, size, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnCommandListAppendCopyExt = context.zeDdiTable.RTASBuilder.pfnCommandListAppendCopyExt;
 
@@ -19860,7 +26149,11 @@ namespace validation_layer
         ze_rtas_builder_ext_handle_t hBuilder           ///< [in][release] handle of builder object to destroy
         )
     {
-        context.logger->log_trace("zeRTASBuilderDestroyExt(hBuilder)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASBuilderDestroyExt(hBuilder);
+        } else {
+            context.logger->log_trace("zeRTASBuilderDestroyExt(hBuilder)");
+        }
 
         auto pfnDestroyExt = context.zeDdiTable.RTASBuilder.pfnDestroyExt;
 
@@ -19902,7 +26195,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_ext_handle_t* phParallelOperation///< [out] handle of parallel operation object
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationCreateExt(hDriver, phParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationCreateExt(hDriver, phParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationCreateExt(hDriver, phParallelOperation)");
+        }
 
         auto pfnCreateExt = context.zeDdiTable.RTASParallelOperation.pfnCreateExt;
 
@@ -19953,7 +26250,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_ext_properties_t* pProperties///< [in,out] query result for parallel operation properties
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationGetPropertiesExt(hParallelOperation, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationGetPropertiesExt(hParallelOperation, pProperties);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationGetPropertiesExt(hParallelOperation, pProperties)");
+        }
 
         auto pfnGetPropertiesExt = context.zeDdiTable.RTASParallelOperation.pfnGetPropertiesExt;
 
@@ -19994,7 +26295,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in] handle of parallel operation object
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationJoinExt(hParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationJoinExt(hParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationJoinExt(hParallelOperation)");
+        }
 
         auto pfnJoinExt = context.zeDdiTable.RTASParallelOperation.pfnJoinExt;
 
@@ -20035,7 +26340,11 @@ namespace validation_layer
         ze_rtas_parallel_operation_ext_handle_t hParallelOperation  ///< [in][release] handle of parallel operation object to destroy
         )
     {
-        context.logger->log_trace("zeRTASParallelOperationDestroyExt(hParallelOperation)");
+        if (context.logInputArgs) {
+            logInputArgs_zeRTASParallelOperationDestroyExt(hParallelOperation);
+        } else {
+            context.logger->log_trace("zeRTASParallelOperationDestroyExt(hParallelOperation)");
+        }
 
         auto pfnDestroyExt = context.zeDdiTable.RTASParallelOperation.pfnDestroyExt;
 
@@ -20085,7 +26394,11 @@ namespace validation_layer
                                                         ///< driver will return only the number requested.
         )
     {
-        context.logger->log_trace("zeDeviceGetVectorWidthPropertiesExt(hDevice, pCount, pVectorWidthProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetVectorWidthPropertiesExt(hDevice, pCount, pVectorWidthProperties);
+        } else {
+            context.logger->log_trace("zeDeviceGetVectorWidthPropertiesExt(hDevice, pCount, pVectorWidthProperties)");
+        }
 
         auto pfnGetVectorWidthPropertiesExt = context.zeDdiTable.Device.pfnGetVectorWidthPropertiesExt;
 
@@ -20109,6 +26422,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetVectorWidthPropertiesExt(result, hDevice, pCount, pVectorWidthProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetVectorWidthPropertiesExt( hDevice, pCount, pVectorWidthProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -20116,7 +26431,7 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeDeviceGetVectorWidthPropertiesExt(result, hDevice, pCount, pVectorWidthProperties);
         }
 
-        return logAndPropagateResult_zeDeviceGetVectorWidthPropertiesExt(driver_result, hDevice, pCount, pVectorWidthProperties);
+        return logAndPropagateResult_zeDeviceGetVectorWidthPropertiesExt(driver_result, hDevice, pCount, pVectorWidthProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -20136,7 +26451,11 @@ namespace validation_layer
                                                         ///< allocation properties.
         )
     {
-        context.logger->log_trace("zeKernelGetAllocationPropertiesExp(hKernel, pCount, pAllocationProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeKernelGetAllocationPropertiesExp(hKernel, pCount, pAllocationProperties);
+        } else {
+            context.logger->log_trace("zeKernelGetAllocationPropertiesExp(hKernel, pCount, pAllocationProperties)");
+        }
 
         auto pfnGetAllocationPropertiesExp = context.zeDdiTable.KernelExp.pfnGetAllocationPropertiesExp;
 
@@ -20160,6 +26479,8 @@ namespace validation_layer
             if(result!=ZE_RESULT_SUCCESS) return logAndPropagateResult_zeKernelGetAllocationPropertiesExp(result, hKernel, pCount, pAllocationProperties);
         }
 
+        const size_t pCountCapacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       pCount != nullptr) ? static_cast<size_t>(*pCount) : 0;
         auto driver_result = pfnGetAllocationPropertiesExp( hKernel, pCount, pAllocationProperties );
 
         for (size_t i = 0; i < numValHandlers; i++) {
@@ -20171,7 +26492,7 @@ namespace validation_layer
         if( driver_result == ZE_RESULT_SUCCESS && context.enableHandleLifetime ){
             
         }
-        return logAndPropagateResult_zeKernelGetAllocationPropertiesExp(driver_result, hKernel, pCount, pAllocationProperties);
+        return logAndPropagateResult_zeKernelGetAllocationPropertiesExp(driver_result, hKernel, pCount, pAllocationProperties, pCountCapacity);
     }
 
     ///////////////////////////////////////////////////////////////////////////////
@@ -20184,7 +26505,11 @@ namespace validation_layer
         ze_ipc_mem_handle_t* pIpcHandle                 ///< [out] Returned IPC memory handle
         )
     {
-        context.logger->log_trace("zeMemGetIpcHandleWithProperties(hContext, ptr, pNext, pIpcHandle)");
+        if (context.logInputArgs) {
+            logInputArgs_zeMemGetIpcHandleWithProperties(hContext, ptr, pNext, pIpcHandle);
+        } else {
+            context.logger->log_trace("zeMemGetIpcHandleWithProperties(hContext, ptr, pNext, pIpcHandle)");
+        }
 
         auto pfnGetIpcHandleWithProperties = context.zeDdiTable.Mem.pfnGetIpcHandleWithProperties;
 
@@ -20228,7 +26553,11 @@ namespace validation_layer
         ze_graph_handle_t* phGraph                      ///< [out] pointer to handle of the graph object created
         )
     {
-        context.logger->log_trace("zeGraphCreateExt(hContext, pNext, phGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphCreateExt(hContext, pNext, phGraph);
+        } else {
+            context.logger->log_trace("zeGraphCreateExt(hContext, pNext, phGraph)");
+        }
 
         auto pfnCreateExt = context.zeDdiTable.Graph.pfnCreateExt;
 
@@ -20280,7 +26609,11 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         )
     {
-        context.logger->log_trace("zeCommandListBeginGraphCaptureExt(hCommandList, pNext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListBeginGraphCaptureExt(hCommandList, pNext);
+        } else {
+            context.logger->log_trace("zeCommandListBeginGraphCaptureExt(hCommandList, pNext)");
+        }
 
         auto pfnBeginGraphCaptureExt = context.zeDdiTable.CommandList.pfnBeginGraphCaptureExt;
 
@@ -20324,7 +26657,11 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         )
     {
-        context.logger->log_trace("zeCommandListBeginCaptureIntoGraphExt(hCommandList, hGraph, pNext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListBeginCaptureIntoGraphExt(hCommandList, hGraph, pNext);
+        } else {
+            context.logger->log_trace("zeCommandListBeginCaptureIntoGraphExt(hCommandList, hGraph, pNext)");
+        }
 
         auto pfnBeginCaptureIntoGraphExt = context.zeDdiTable.CommandList.pfnBeginCaptureIntoGraphExt;
 
@@ -20365,7 +26702,11 @@ namespace validation_layer
         ze_command_list_handle_t hCommandList           ///< [in] handle of the command list
         )
     {
-        context.logger->log_trace("zeCommandListIsGraphCaptureEnabledExt(hCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListIsGraphCaptureEnabledExt(hCommandList);
+        } else {
+            context.logger->log_trace("zeCommandListIsGraphCaptureEnabledExt(hCommandList)");
+        }
 
         auto pfnIsGraphCaptureEnabledExt = context.zeDdiTable.CommandList.pfnIsGraphCaptureEnabledExt;
 
@@ -20409,7 +26750,11 @@ namespace validation_layer
         ze_graph_handle_t* phGraph                      ///< [out] pointer to the captured graph handle
         )
     {
-        context.logger->log_trace("zeCommandListEndGraphCaptureExt(hCommandList, pNext, phGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListEndGraphCaptureExt(hCommandList, pNext, phGraph);
+        } else {
+            context.logger->log_trace("zeCommandListEndGraphCaptureExt(hCommandList, pNext, phGraph)");
+        }
 
         auto pfnEndGraphCaptureExt = context.zeDdiTable.CommandList.pfnEndGraphCaptureExt;
 
@@ -20451,7 +26796,11 @@ namespace validation_layer
         ze_graph_handle_t* phGraph                      ///< [out] pointer to the graph handle associated with the command list
         )
     {
-        context.logger->log_trace("zeCommandListGetGraphExt(hCommandList, phGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetGraphExt(hCommandList, phGraph);
+        } else {
+            context.logger->log_trace("zeCommandListGetGraphExt(hCommandList, phGraph)");
+        }
 
         auto pfnGetGraphExt = context.zeDdiTable.CommandList.pfnGetGraphExt;
 
@@ -20494,7 +26843,11 @@ namespace validation_layer
                                                         ///< graph
         )
     {
-        context.logger->log_trace("zeGraphGetPrimaryCommandListExt(hGraph, phCommandList)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphGetPrimaryCommandListExt(hGraph, phCommandList);
+        } else {
+            context.logger->log_trace("zeGraphGetPrimaryCommandListExt(hGraph, phCommandList)");
+        }
 
         auto pfnGetPrimaryCommandListExt = context.zeDdiTable.Graph.pfnGetPrimaryCommandListExt;
 
@@ -20539,7 +26892,11 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         )
     {
-        context.logger->log_trace("zeGraphSetDestructionCallbackExt(hGraph, pfnCallback, pUserData, pNext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphSetDestructionCallbackExt(hGraph, pfnCallback, pUserData, pNext);
+        } else {
+            context.logger->log_trace("zeGraphSetDestructionCallbackExt(hGraph, pfnCallback, pUserData, pNext)");
+        }
 
         auto pfnSetDestructionCallbackExt = context.zeDdiTable.Graph.pfnSetDestructionCallbackExt;
 
@@ -20583,7 +26940,11 @@ namespace validation_layer
         ze_executable_graph_handle_t* phExecutableGraph ///< [out] pointer to handle of the executable graph
         )
     {
-        context.logger->log_trace("zeGraphInstantiateExt(hGraph, pNext, phExecutableGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphInstantiateExt(hGraph, pNext, phExecutableGraph);
+        } else {
+            context.logger->log_trace("zeGraphInstantiateExt(hGraph, pNext, phExecutableGraph)");
+        }
 
         auto pfnInstantiateExt = context.zeDdiTable.Graph.pfnInstantiateExt;
 
@@ -20632,7 +26993,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendGraphExt(hCommandList, hGraph, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendGraphExt(hCommandList, hGraph, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendGraphExt(hCommandList, hGraph, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendGraphExt = context.zeDdiTable.CommandList.pfnAppendGraphExt;
 
@@ -20674,7 +27039,11 @@ namespace validation_layer
         ze_graph_handle_t* phSourceGraph                ///< [out] pointer to the source recorded graph handle
         )
     {
-        context.logger->log_trace("zeExecutableGraphGetSourceGraphExt(hGraph, phSourceGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeExecutableGraphGetSourceGraphExt(hGraph, phSourceGraph);
+        } else {
+            context.logger->log_trace("zeExecutableGraphGetSourceGraphExt(hGraph, phSourceGraph)");
+        }
 
         auto pfnGetSourceGraphExt = context.zeDdiTable.ExecutableGraph.pfnGetSourceGraphExt;
 
@@ -20715,7 +27084,11 @@ namespace validation_layer
         ze_graph_handle_t hGraph                        ///< [in] handle of the graph
         )
     {
-        context.logger->log_trace("zeGraphIsEmptyExt(hGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphIsEmptyExt(hGraph);
+        } else {
+            context.logger->log_trace("zeGraphIsEmptyExt(hGraph)");
+        }
 
         auto pfnIsEmptyExt = context.zeDdiTable.Graph.pfnIsEmptyExt;
 
@@ -20759,7 +27132,11 @@ namespace validation_layer
                                                         ///< structure (i.e. contains stype and pNext)
         )
     {
-        context.logger->log_trace("zeGraphDumpContentsExt(hGraph, filePath, pNext)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphDumpContentsExt(hGraph, filePath, pNext);
+        } else {
+            context.logger->log_trace("zeGraphDumpContentsExt(hGraph, filePath, pNext)");
+        }
 
         auto pfnDumpContentsExt = context.zeDdiTable.Graph.pfnDumpContentsExt;
 
@@ -20800,7 +27177,11 @@ namespace validation_layer
         ze_executable_graph_handle_t hGraph             ///< [in][release] handle of the executable graph to destroy
         )
     {
-        context.logger->log_trace("zeExecutableGraphDestroyExt(hGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeExecutableGraphDestroyExt(hGraph);
+        } else {
+            context.logger->log_trace("zeExecutableGraphDestroyExt(hGraph)");
+        }
 
         auto pfnDestroyExt = context.zeDdiTable.ExecutableGraph.pfnDestroyExt;
 
@@ -20841,7 +27222,11 @@ namespace validation_layer
         ze_graph_handle_t hGraph                        ///< [in][release] handle of the graph to destroy
         )
     {
-        context.logger->log_trace("zeGraphDestroyExt(hGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphDestroyExt(hGraph);
+        } else {
+            context.logger->log_trace("zeGraphDestroyExt(hGraph)");
+        }
 
         auto pfnDestroyExt = context.zeDdiTable.Graph.pfnDestroyExt;
 
@@ -20882,7 +27267,11 @@ namespace validation_layer
         ze_graph_handle_t hGraph                        ///< [in] handle to the graph to pause capture
         )
     {
-        context.logger->log_trace("zeGraphPauseCaptureExt(hGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphPauseCaptureExt(hGraph);
+        } else {
+            context.logger->log_trace("zeGraphPauseCaptureExt(hGraph)");
+        }
 
         auto pfnPauseCaptureExt = context.zeDdiTable.Graph.pfnPauseCaptureExt;
 
@@ -20923,7 +27312,11 @@ namespace validation_layer
         ze_graph_handle_t hGraph                        ///< [in] handle to the graph to resume capture
         )
     {
-        context.logger->log_trace("zeGraphResumeCaptureExt(hGraph)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphResumeCaptureExt(hGraph);
+        } else {
+            context.logger->log_trace("zeGraphResumeCaptureExt(hGraph)");
+        }
 
         auto pfnResumeCaptureExt = context.zeDdiTable.Graph.pfnResumeCaptureExt;
 
@@ -20965,7 +27358,11 @@ namespace validation_layer
         uint64_t* pGraphId                              ///< [out] pointer to the memory where the graph ID will be written
         )
     {
-        context.logger->log_trace("zeGraphGetIdExt(hGraph, pGraphId)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphGetIdExt(hGraph, pGraphId);
+        } else {
+            context.logger->log_trace("zeGraphGetIdExt(hGraph, pGraphId)");
+        }
 
         auto pfnGetIdExt = context.zeDdiTable.Graph.pfnGetIdExt;
 
@@ -21016,7 +27413,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListAppendHostFunction(hCommandList, pfnHostFunction, pUserData, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListAppendHostFunction(hCommandList, pfnHostFunction, pUserData, pNext, hSignalEvent, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListAppendHostFunction(hCommandList, pfnHostFunction, pUserData, pNext, hSignalEvent, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnAppendHostFunction = context.zeDdiTable.CommandList.pfnAppendHostFunction;
 
@@ -21058,7 +27459,11 @@ namespace validation_layer
         ze_command_queue_priority_t priority            ///< [in] priority to set for the command queue
         )
     {
-        context.logger->log_trace("zeCommandQueueSetPriorityExt(hCommandQueue, priority)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueSetPriorityExt(hCommandQueue, priority);
+        } else {
+            context.logger->log_trace("zeCommandQueueSetPriorityExt(hCommandQueue, priority)");
+        }
 
         auto pfnSetPriorityExt = context.zeDdiTable.CommandQueue.pfnSetPriorityExt;
 
@@ -21108,7 +27513,11 @@ namespace validation_layer
                                                         ///< If pData is nullptr, then only the required size is returned in pSize.
         )
     {
-        context.logger->log_trace("zeDeviceGetCompilerInfo(hDevice, paramName, pNext, pSize, pData)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetCompilerInfo(hDevice, paramName, pNext, pSize, pData);
+        } else {
+            context.logger->log_trace("zeDeviceGetCompilerInfo(hDevice, paramName, pNext, pSize, pData)");
+        }
 
         auto pfnGetCompilerInfo = context.zeDdiTable.Device.pfnGetCompilerInfo;
 
@@ -21159,7 +27568,11 @@ namespace validation_layer
                                                         ///< provided) is supported by the device compiler, false otherwise
         )
     {
-        context.logger->log_trace("zeDeviceGetCompilerInfoSupported(hDevice, paramName, pNext, pElement, pValue, pSupported)");
+        if (context.logInputArgs) {
+            logInputArgs_zeDeviceGetCompilerInfoSupported(hDevice, paramName, pNext, pElement, pValue, pSupported);
+        } else {
+            context.logger->log_trace("zeDeviceGetCompilerInfoSupported(hDevice, paramName, pNext, pElement, pValue, pSupported)");
+        }
 
         auto pfnGetCompilerInfoSupported = context.zeDdiTable.Device.pfnGetCompilerInfoSupported;
 
@@ -21201,7 +27614,11 @@ namespace validation_layer
         const ze_command_queue_qos_ext_desc_t* desc     ///< [in] pointer to QoS descriptor
         )
     {
-        context.logger->log_trace("zeCommandQueueSetQosExt(hCommandQueue, desc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueSetQosExt(hCommandQueue, desc);
+        } else {
+            context.logger->log_trace("zeCommandQueueSetQosExt(hCommandQueue, desc)");
+        }
 
         auto pfnSetQosExt = context.zeDdiTable.CommandQueue.pfnSetQosExt;
 
@@ -21243,7 +27660,11 @@ namespace validation_layer
         ze_command_queue_qos_ext_properties_t* pProperties  ///< [in,out] query result for QoS properties of the command queue
         )
     {
-        context.logger->log_trace("zeCommandQueueGetQosExt(hCommandQueue, pProperties)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandQueueGetQosExt(hCommandQueue, pProperties);
+        } else {
+            context.logger->log_trace("zeCommandQueueGetQosExt(hCommandQueue, pProperties)");
+        }
 
         auto pfnGetQosExt = context.zeDdiTable.CommandQueue.pfnGetQosExt;
 
@@ -21285,7 +27706,11 @@ namespace validation_layer
         const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
         )
     {
-        context.logger->log_trace("zeCommandListVisitExt(hCommandList, pDesc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListVisitExt(hCommandList, pDesc);
+        } else {
+            context.logger->log_trace("zeCommandListVisitExt(hCommandList, pDesc)");
+        }
 
         auto pfnVisitExt = context.zeDdiTable.CommandList.pfnVisitExt;
 
@@ -21327,7 +27752,11 @@ namespace validation_layer
         const ze_command_visit_ext_desc_t* pDesc        ///< [in] pointer to command visit descriptor
         )
     {
-        context.logger->log_trace("zeGraphVisitExt(hGraph, pDesc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeGraphVisitExt(hGraph, pDesc);
+        } else {
+            context.logger->log_trace("zeGraphVisitExt(hGraph, pDesc)");
+        }
 
         auto pfnVisitExt = context.zeDdiTable.Graph.pfnVisitExt;
 
@@ -21370,7 +27799,11 @@ namespace validation_layer
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
         )
     {
-        context.logger->log_trace("zeCommandListGetNextCommandIdExt(hCommandList, desc, pCommandId)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetNextCommandIdExt(hCommandList, desc, pCommandId);
+        } else {
+            context.logger->log_trace("zeCommandListGetNextCommandIdExt(hCommandList, desc, pCommandId)");
+        }
 
         auto pfnGetNextCommandIdExt = context.zeDdiTable.CommandList.pfnGetNextCommandIdExt;
 
@@ -21417,7 +27850,11 @@ namespace validation_layer
         uint64_t* pCommandId                            ///< [out] pointer to mutable command identifier to be written
         )
     {
-        context.logger->log_trace("zeCommandListGetNextCommandIdWithKernelsExt(hCommandList, desc, numKernels, phKernelsLocal, pCommandId)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListGetNextCommandIdWithKernelsExt(hCommandList, desc, numKernels, phKernels, pCommandId);
+        } else {
+            context.logger->log_trace("zeCommandListGetNextCommandIdWithKernelsExt(hCommandList, desc, numKernels, phKernelsLocal, pCommandId)");
+        }
 
         auto pfnGetNextCommandIdWithKernelsExt = context.zeDdiTable.CommandList.pfnGetNextCommandIdWithKernelsExt;
 
@@ -21460,7 +27897,11 @@ namespace validation_layer
                                                         ///< be chained via `pNext` member
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandsExt(hCommandList, desc)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandsExt(hCommandList, desc);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandsExt(hCommandList, desc)");
+        }
 
         auto pfnUpdateMutableCommandsExt = context.zeDdiTable.CommandList.pfnUpdateMutableCommandsExt;
 
@@ -21503,7 +27944,11 @@ namespace validation_layer
                                                         ///< mutable extension
         )
     {
-        context.logger->log_trace("zeCommandListIsMutableExt(hCommandList, pIsMutable)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListIsMutableExt(hCommandList, pIsMutable);
+        } else {
+            context.logger->log_trace("zeCommandListIsMutableExt(hCommandList, pIsMutable)");
+        }
 
         auto pfnIsMutableExt = context.zeDdiTable.CommandList.pfnIsMutableExt;
 
@@ -21546,7 +27991,11 @@ namespace validation_layer
         ze_event_handle_t hSignalEvent                  ///< [in][optional] handle of the event to signal on completion
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandSignalEventExt(hCommandList, commandId, hSignalEvent)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandSignalEventExt(hCommandList, commandId, hSignalEvent);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandSignalEventExt(hCommandList, commandId, hSignalEvent)");
+        }
 
         auto pfnUpdateMutableCommandSignalEventExt = context.zeDdiTable.CommandList.pfnUpdateMutableCommandSignalEventExt;
 
@@ -21591,7 +28040,11 @@ namespace validation_layer
                                                         ///< on before launching
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandWaitEventsExt(hCommandList, commandId, numWaitEvents, phWaitEventsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandWaitEventsExt(hCommandList, commandId, numWaitEvents, phWaitEvents);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandWaitEventsExt(hCommandList, commandId, numWaitEvents, phWaitEventsLocal)");
+        }
 
         auto pfnUpdateMutableCommandWaitEventsExt = context.zeDdiTable.CommandList.pfnUpdateMutableCommandWaitEventsExt;
 
@@ -21636,7 +28089,11 @@ namespace validation_layer
                                                         ///< identifier to switch to
         )
     {
-        context.logger->log_trace("zeCommandListUpdateMutableCommandKernelsExt(hCommandList, numKernels, pCommandId, phKernelsLocal)");
+        if (context.logInputArgs) {
+            logInputArgs_zeCommandListUpdateMutableCommandKernelsExt(hCommandList, numKernels, pCommandId, phKernels);
+        } else {
+            context.logger->log_trace("zeCommandListUpdateMutableCommandKernelsExt(hCommandList, numKernels, pCommandId, phKernelsLocal)");
+        }
 
         auto pfnUpdateMutableCommandKernelsExt = context.zeDdiTable.CommandList.pfnUpdateMutableCommandKernelsExt;
 
@@ -21679,7 +28136,14 @@ namespace validation_layer
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
         )
     {
-        context.logger->log_trace("zexCounterBasedEventCreate2(hContext, hDevice, desc, phEvent)");
+        if (context.logInputArgs && context.logger->getLevel() <= loader::LogLevel::trace) {
+            // desc is untyped here and phEvent is [out]: both print as addresses
+            context.logger->log_trace("zexCounterBasedEventCreate2(hContext=" + loader::to_string(hContext) +
+                ", hDevice=" + loader::to_string(hDevice) + ", desc=" + loader::to_string(desc) +
+                ", phEvent=" + loader::to_string(static_cast<const void*>(phEvent)) + ")");
+        } else {
+            context.logger->log_trace("zexCounterBasedEventCreate2(hContext, hDevice, desc, phEvent)");
+        }
 
         // Note: This is an experimental function that may not have a DDI table entry.
         // For now, we'll return unsupported feature as this function should be

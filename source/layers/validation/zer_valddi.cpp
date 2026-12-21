@@ -10,6 +10,8 @@
  *
  */
 #include "ze_validation_layer.h"
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 
 // Define a macro for marking potentially unused functions
@@ -25,69 +27,152 @@
 
 namespace validation_layer
 {
+    // Helpers for array arguments and for the entry line printed with
+    // ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT.  The entry line runs before the
+    // driver, so it reads only memory holding caller input.
+
+    // Array argument: never read past the element count given by its range
+    template <typename T>
+    static std::string arrayToString(const T* arr, size_t count) {
+        if (arr == nullptr) return "nullptr";
+        if (count == 0) return loader::to_string(static_cast<const void*>(arr));
+        const size_t maxElements = 32;
+        std::string out = "{";
+        for (size_t i = 0; i < count && i < maxElements; ++i) {
+            if (i) out += ", ";
+            out += loader::to_string(arr[i]);
+        }
+        if (count > maxElements) out += ", ... (" + std::to_string(count) + " elements)";
+        return out + "}";
+    }
+
+    // [in,out] structure: only stype and the pNext chain links are input, the
+    // members (and each chain element's members) are written by the driver
+    template <typename T>
+    static auto inputStructHeaderToString(const T* desc, int) -> decltype(loader::to_string(desc->stype), std::string()) {
+        if (desc == nullptr) return "nullptr";
+        struct chain_link_t { decltype(desc->stype) stype; const void* pNext; };
+        std::string out = "{stype=" + loader::to_string(desc->stype) + ", pNext=";
+        const void* next = desc->pNext;
+        size_t depth = 0;
+        for (; next != nullptr && depth < 32; ++depth) {
+            const auto* link = static_cast<const chain_link_t*>(next);
+            out += "{stype=" + loader::to_string(link->stype) + ", pNext=";
+            next = link->pNext;
+        }
+        out += next ? loader::to_string(next) + " (chain too deep)" : std::string("nullptr");
+        return out.append(depth + 1, '}');
+    }
+    template <typename T>
+    static std::string inputStructHeaderToString(const T* desc, long) {
+        return loader::to_string(static_cast<const void*>(desc));
+    }
+
     // Generate specific logAndPropagateResult functions for each API function
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zerGetLastErrorDescription(
         ze_result_t result,
         const char** ppString                           ///< [in,out] pointer to a null-terminated array of characters describing
                                                         ///< cause of error.
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zerGetLastErrorDescription(";
-        
-        
         oss << "ppString=";
-        oss << loader::to_string(ppString);
+        if (result == ZE_RESULT_SUCCESS && ppString != nullptr) {
+            oss << loader::to_string(ppString);
+        } else {
+            oss << loader::to_string(static_cast<const void*>(ppString));
+        }
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
+    }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zerGetLastErrorDescription(
+        const char** ppString                           ///< [in,out] pointer to a null-terminated array of characters describing
+                                                        ///< cause of error.
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zerGetLastErrorDescription(";
+        oss << "ppString=";
+        oss << loader::to_string(static_cast<const void*>(ppString));
+        oss << ")";
+        context.logger->log_trace(oss.str());
     }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zerTranslateDeviceHandleToIdentifier(
         ze_result_t result,
         ze_device_handle_t hDevice                      ///< [in] handle of the device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zerTranslateDeviceHandleToIdentifier(";
-        
-        
         oss << "hDevice=";
         oss << loader::to_string(hDevice);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zerTranslateDeviceHandleToIdentifier(
+        ze_device_handle_t hDevice                      ///< [in] handle of the device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zerTranslateDeviceHandleToIdentifier(";
+        oss << "hDevice=";
+        oss << loader::to_string(hDevice);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zerTranslateIdentifierToDeviceHandle(
         ze_result_t result,
         uint32_t identifier                             ///< [in] integer identifier of the device
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in zerTranslateIdentifierToDeviceHandle(";
-        
-        
         oss << "identifier=";
         oss << loader::to_string(identifier);
         oss << ")";
         context.logger->log_trace(oss.str());
         return result;
     }
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_zerTranslateIdentifierToDeviceHandle(
+        uint32_t identifier                             ///< [in] integer identifier of the device
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "zerTranslateIdentifierToDeviceHandle(";
+        oss << "identifier=";
+        oss << loader::to_string(identifier);
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
         VALIDATION_MAYBE_UNUSED static ze_result_t logAndPropagateResult_zerGetDefaultContext(
         ze_result_t result) {
-        // Only log success results if verbose logging is enabled
-        if (result == ZE_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ZE_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ZE_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
@@ -103,7 +188,11 @@ namespace validation_layer
                                                         ///< cause of error.
         )
     {
-        context.logger->log_trace("zerGetLastErrorDescription(ppString)");
+        if (context.logInputArgs) {
+            logInputArgs_zerGetLastErrorDescription(ppString);
+        } else {
+            context.logger->log_trace("zerGetLastErrorDescription(ppString)");
+        }
 
         auto pfnGetLastErrorDescription = context.zerDdiTable.Global.pfnGetLastErrorDescription;
 
@@ -144,7 +233,11 @@ namespace validation_layer
         ze_device_handle_t hDevice                      ///< [in] handle of the device
         )
     {
-        context.logger->log_trace("zerTranslateDeviceHandleToIdentifier(hDevice)");
+        if (context.logInputArgs) {
+            logInputArgs_zerTranslateDeviceHandleToIdentifier(hDevice);
+        } else {
+            context.logger->log_trace("zerTranslateDeviceHandleToIdentifier(hDevice)");
+        }
 
         auto pfnTranslateDeviceHandleToIdentifier = context.zerDdiTable.Global.pfnTranslateDeviceHandleToIdentifier;
 
@@ -185,7 +278,11 @@ namespace validation_layer
         uint32_t identifier                             ///< [in] integer identifier of the device
         )
     {
-        context.logger->log_trace("zerTranslateIdentifierToDeviceHandle(identifier)");
+        if (context.logInputArgs) {
+            logInputArgs_zerTranslateIdentifierToDeviceHandle(identifier);
+        } else {
+            context.logger->log_trace("zerTranslateIdentifierToDeviceHandle(identifier)");
+        }
 
         auto pfnTranslateIdentifierToDeviceHandle = context.zerDdiTable.Global.pfnTranslateIdentifierToDeviceHandle;
 

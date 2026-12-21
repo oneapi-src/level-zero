@@ -14,7 +14,9 @@
 #ifndef _ZER_TO_STRING_H
 #define _ZER_TO_STRING_H
 
-#include "ze_api.h"
+#include "zer_api.h"
+#include <cctype>
+#include <cstdint>
 #include <string>
 #include <sstream>
 #include <iomanip>
@@ -23,6 +25,9 @@
 #include "ze_to_string.h"
 
 namespace loader {
+// Enum to_string functions; flags are plain integer typedefs, so they get named functions
+// Struct to_string forward declarations (members and pNext chains may reference any struct)
+
 // Struct to_string functions
 } // namespace loader
 
