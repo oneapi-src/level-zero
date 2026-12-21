@@ -19,6 +19,8 @@ from templates import helper as th
  *
  */
 #include "${x}_validation_layer.h"
+#include <algorithm>
+#include <cstdint>
 #include <sstream>
 
 // Define a macro for marking potentially unused functions
@@ -45,13 +47,55 @@ namespace validation_layer
     );
 
 %endif
+    // Helpers for array arguments and for the entry line printed with
+    // ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT.  The entry line runs before the
+    // driver, so it reads only memory holding caller input.
+
+    // Array argument: never read past the element count given by its range
+    template <typename T>
+    static std::string arrayToString(const T* arr, size_t count) {
+        if (arr == nullptr) return "nullptr";
+        if (count == 0) return loader::to_string(static_cast<const void*>(arr));
+        const size_t maxElements = 32;
+        std::string out = "{";
+        for (size_t i = 0; i < count && i < maxElements; ++i) {
+            if (i) out += ", ";
+            out += loader::to_string(arr[i]);
+        }
+        if (count > maxElements) out += ", ... (" + std::to_string(count) + " elements)";
+        return out + "}";
+    }
+
+    // [in,out] structure: only stype and the pNext chain links are input, the
+    // members (and each chain element's members) are written by the driver
+    template <typename T>
+    static auto inputStructHeaderToString(const T* desc, int) -> decltype(loader::to_string(desc->stype), std::string()) {
+        if (desc == nullptr) return "nullptr";
+        struct chain_link_t { decltype(desc->stype) stype; const void* pNext; };
+        std::string out = "{stype=" + loader::to_string(desc->stype) + ", pNext=";
+        const void* next = desc->pNext;
+        size_t depth = 0;
+        for (; next != nullptr && depth < 32; ++depth) {
+            const auto* link = static_cast<const chain_link_t*>(next);
+            out += "{stype=" + loader::to_string(link->stype) + ", pNext=";
+            next = link->pNext;
+        }
+        out += next ? loader::to_string(next) + " (chain too deep)" : std::string("nullptr");
+        return out.append(depth + 1, '}');
+    }
+    template <typename T>
+    static std::string inputStructHeaderToString(const T* desc, long) {
+        return loader::to_string(static_cast<const void*>(desc));
+    }
+
     // Generate specific logAndPropagateResult functions for each API function
     %for obj in th.extract_objs(specs, r"function"):
     <%
     func_name = th.make_func_name(n, tags, obj)
     param_lines = [line for line in th.make_param_lines(n, tags, obj, format=['name','delim'])]
-    param_names = [line for line in th.make_param_lines(n, tags, obj, format=['name'])]
     is_void_params = len(param_lines) == 0
+    exit_arrays = th.make_exit_trace_arrays(n, tags, obj, meta)
+    exit_capacities = th.make_exit_trace_capacities(n, tags, obj, meta)
     %>\
     %if 'condition' in obj:
 #if ${th.subt(n, tags, obj['condition'])}
@@ -61,12 +105,16 @@ namespace validation_layer
 %if not is_void_params:
 ,
         %for line in th.make_param_lines(n, tags, obj):
-        ${line}
+        ${line.rstrip()}
         %endfor
 %endif
+%for cap in exit_capacities:
+        , size_t ${cap}Capacity = SIZE_MAX   ///< ${cap} on input, saved before the driver call
+%endfor
 ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ${X}_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ${X}_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ${X}_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
@@ -75,31 +123,67 @@ namespace validation_layer
         %else:
         std::ostringstream oss;
         oss << status << " (" << loader::to_string(result) << ") in ${func_name}(";
-        <%
-        params_list = obj.get('params', [])
-        %>
-        %for i, param_name in enumerate([p for p in th.make_param_lines(n, tags, obj, format=['name'])]):
-        <%
-        # Get parameter metadata
-        param_obj = params_list[i] if i < len(params_list) else None
-        param_type = param_obj.get('type', '') if param_obj else ''
-        param_desc = param_obj.get('desc', '') if param_obj else ''
+        %for i, param_obj in enumerate(obj.get('params', [])):
+<%
+        param_name = param_obj['name']
+        param_type = param_obj['type']
+        param_desc = param_obj.get('desc', '')
         is_output_param = '[out]' in param_desc
+        is_inout_param = '[in,out]' in param_desc
+        is_range_param = '[range(' in param_desc
         is_pointer = '*' in param_type and param_type.strip().endswith('*')
-        %>
+        base_type = th.type_traits.base(param_type)
+        is_bool = (base_type == '$x_bool_t')
+        is_flags = th.is_flags_type(param_type, meta)
+        is_enum = th.type_traits.is_enum(param_type, meta) and not is_flags
+        # Device-memory pointers must never be dereferenced from the host
+        is_device_ptr = th.is_device_pointer_param(n, tags, obj, param_obj)
+        # Flags and ze_bool_t are plain integer typedefs: decode them through named printers
+        if is_flags:
+            val_fn = th.make_flags_to_string_name(n, tags, param_type)
+        elif is_bool:
+            val_fn = 'to_string_bool'
+        else:
+            val_fn = 'to_string'
+%>\
         %if i > 0:
         oss << ", ";
         %endif
         oss << "${param_name}=";
-        %if is_output_param and is_pointer:
+        %if param_name in exit_arrays:
+<%
+        arr = exit_arrays[param_name]
+        cnt = arr['count']
+        count_expr = ('(std::min)(static_cast<size_t>(*%s), %sCapacity)' % (cnt, cnt)) if arr['deref'] else ('static_cast<size_t>(%s)' % cnt)
+        guard = (' && %s != nullptr' % cnt) if arr['deref'] else ''
+%>\
+        // Returned array: elements the driver reported, capped by the caller's capacity
+        if (result == ${X}_RESULT_SUCCESS && ${param_name} != nullptr${guard}) {
+            %if arr['how'] == 'chars':
+            oss << loader::to_string_chars(${param_name}, ${count_expr});
+            %else:
+            oss << arrayToString(${param_name}, ${count_expr});
+            %endif
+        } else {
+            oss << loader::to_string(static_cast<const void*>(${param_name}));
+        }
+        %elif is_device_ptr or (is_output_param and is_range_param):
+        oss << loader::to_string(static_cast<const void*>(${param_name}));
+        %elif (is_output_param or (is_inout_param and not is_range_param and (is_bool or is_enum))) and is_pointer:
         // Dereference output parameter if not null and result is success
         if (result == ${X}_RESULT_SUCCESS && ${param_name} != nullptr) {
-            oss << loader::to_string(*${param_name});
+            oss << loader::${val_fn}(*${param_name});
         } else {
+            oss << loader::to_string(static_cast<const void*>(${param_name}));
+        }
+        %elif is_inout_param and is_pointer:
+        if (result == ${X}_RESULT_SUCCESS && ${param_name} != nullptr) {
             oss << loader::to_string(${param_name});
+        } else {
+            oss << loader::to_string(static_cast<const void*>(${param_name}));
         }
         %else:
-        oss << loader::to_string(${param_name});
+        oss << loader::${'to_string' if is_pointer else val_fn}(${param_name});
         %endif
         %endfor
         oss << ")";
@@ -107,6 +191,41 @@ namespace validation_layer
         %endif
         return result;
     }
+    %if not is_void_params:
+    VALIDATION_MAYBE_UNUSED static void logInputArgs_${func_name}(
+        %for line in th.make_param_lines(n, tags, obj):
+        ${line.rstrip()}
+        %endfor
+) {
+        if (context.logger->getLevel() > loader::LogLevel::trace) {
+            return;
+        }
+        std::ostringstream oss;
+        oss << "${func_name}(";
+        %for i, arg in enumerate(th.make_entry_trace_args(n, tags, obj, meta)):
+        oss << "${', ' if i > 0 else ''}${arg['name']}=";
+        %if arg['how'] == 'value':
+        oss << loader::${arg['fn']}(${arg['name']});
+        %elif arg['how'] == 'deref':
+        if (${arg['name']} != nullptr) {
+            oss << loader::${arg['fn']}(*${arg['name']});
+        } else {
+            oss << "nullptr";
+        }
+        %elif arg['how'] == 'header':
+        oss << inputStructHeaderToString(${arg['name']}, 0);
+        %elif arg['how'] == 'array':
+        oss << arrayToString(${arg['name']}, static_cast<size_t>(${arg['count']}));
+        %elif arg['how'] == 'pnext':
+        oss << loader::${arg['fn']}(${arg['name']}, 0);
+        %else:
+        oss << loader::to_string(static_cast<const void*>(${arg['name']}));
+        %endif
+        %endfor
+        oss << ")";
+        context.logger->log_trace(oss.str());
+    }
+    %endif
     %if 'condition' in obj:
 #endif // ${th.subt(n, tags, obj['condition'])}
     %endif
@@ -121,8 +240,9 @@ namespace validation_layer
         const void* desc,
         ze_event_handle_t* phEvent
     ) {
-        // Only log success results if verbose logging is enabled
-        if (result == ${X}_RESULT_SUCCESS && !context.verboseLogging) {
+        // Skip formatting entirely when trace logging is disabled or success printing is off
+        if (context.logger->getLevel() > loader::LogLevel::trace ||
+            (result == ${X}_RESULT_SUCCESS && !context.verboseLogging)) {
             return result;
         }
         std::string status = (result == ${X}_RESULT_SUCCESS) ? "SUCCESS" : "ERROR";
@@ -152,6 +272,7 @@ namespace validation_layer
         failure_return = th.get_first_failure_return(obj)
     param_lines = [line for line in th.make_param_lines(n, tags, obj, format=['name','delim'])]
     is_void_params = len(param_lines) == 0
+    exit_capacities = th.make_exit_trace_capacities(n, tags, obj, meta) if ret_type == "ze_result_t" else []
     %>///////////////////////////////////////////////////////////////////////////////
     /// @brief Intercept function for ${th.make_func_name(n, tags, obj)}
     %if 'condition' in obj:
@@ -164,7 +285,15 @@ namespace validation_layer
         %endfor
         )
     {
-        context.logger->log_trace("${th.make_func_name(n, tags, obj)}(${", ".join(th.make_param_lines(n, tags, obj, format=["name", "local"]))})");
+        %if is_void_params:
+        context.logger->log_trace("${th.make_func_name(n, tags, obj)}()");
+        %else:
+        if (context.logInputArgs) {
+            logInputArgs_${th.make_func_name(n, tags, obj)}(${", ".join(th.make_param_lines(n, tags, obj, format=["name"]))});
+        } else {
+            context.logger->log_trace("${th.make_func_name(n, tags, obj)}(${", ".join(th.make_param_lines(n, tags, obj, format=["name", "local"]))})");
+        }
+        %endif
 
         auto ${th.make_pfn_name(n, tags, obj)} = context.${n}DdiTable.${th.get_table_name(n, tags, obj)}.${th.make_pfn_name(n, tags, obj)};
 
@@ -213,6 +342,10 @@ return ${failure_return};
 %endif
         }
 
+        %for cap in exit_capacities:
+        const size_t ${cap}Capacity = (context.verboseLogging && context.logger->getLevel() == loader::LogLevel::trace &&
+                                       ${cap} != nullptr) ? static_cast<size_t>(*${cap}) : 0;
+        %endfor
         auto driver_result = ${th.make_pfn_name(n, tags, obj)}( ${", ".join(th.make_param_lines(n, tags, obj, format=["name"]))} );
 %if 'ppFunctionAddress' in [p.get('name', '') for p in obj.get('params', [])] and n == 'ze':
 
@@ -277,7 +410,7 @@ return ${failure_return};
         }
         %endif
         %if ret_type == "ze_result_t":
-        return logAndPropagateResult_${th.make_func_name(n, tags, obj)}(driver_result${', ' if not is_void_params else ''}${', '.join(th.make_param_lines(n, tags, obj, format=["name"]))});
+        return logAndPropagateResult_${th.make_func_name(n, tags, obj)}(driver_result${', ' if not is_void_params else ''}${', '.join(th.make_param_lines(n, tags, obj, format=["name"]))}${''.join(', %sCapacity' % c for c in exit_capacities)});
         %else:
         return driver_result;
         %endif
@@ -297,7 +430,14 @@ return ${failure_return};
         ze_event_handle_t* phEvent                      ///< [out] pointer to handle of event object created
         )
     {
-        context.logger->log_trace("zexCounterBasedEventCreate2(hContext, hDevice, desc, phEvent)");
+        if (context.logInputArgs && context.logger->getLevel() <= loader::LogLevel::trace) {
+            // desc is untyped here and phEvent is [out]: both print as addresses
+            context.logger->log_trace("zexCounterBasedEventCreate2(hContext=" + loader::to_string(hContext) +
+                ", hDevice=" + loader::to_string(hDevice) + ", desc=" + loader::to_string(desc) +
+                ", phEvent=" + loader::to_string(static_cast<const void*>(phEvent)) + ")");
+        } else {
+            context.logger->log_trace("zexCounterBasedEventCreate2(hContext, hDevice, desc, phEvent)");
+        }
 
         // Note: This is an experimental function that may not have a DDI table entry.
         // For now, we'll return unsupported feature as this function should be

@@ -11,7 +11,10 @@
 #include "ze_api.h"
 #include "zer_api.h"
 
+#include <cstring>
+#include <iostream>
 #include <iterator>
+#include <sstream>
 #include <regex>
 #include <string>
 
@@ -1159,5 +1162,128 @@ TEST(
     EXPECT_NE(commandList, nullptr);
 
     EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListDestroy(commandList));
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextDestroy(context));
+}
+
+// CTest verifies stdout and stderr for the next two tests in check_api_trace.cmake.
+TEST(
+    ValidationLayerApiTracing,
+    GivenValidationLayerEnabledWithStdoutSuccessTracingWhenCallingApisThenStructuredLogsArePrintedToStdout) {
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeInit(ZE_INIT_FLAG_GPU_ONLY));
+
+    uint32_t driverCount = 0;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&driverCount, nullptr));
+    ASSERT_GT(driverCount, 0u);
+    std::vector<ze_driver_handle_t> drivers(driverCount);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&driverCount, drivers.data()));
+
+    uint32_t deviceCount = 0;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, nullptr));
+    ASSERT_GT(deviceCount, 0u);
+    std::vector<ze_device_handle_t> devices(deviceCount);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+    ze_context_desc_t context_desc = {};
+    context_desc.stype = ZE_STRUCTURE_TYPE_CONTEXT_DESC;
+    ze_context_handle_t context = nullptr;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextCreate(drivers[0], &context_desc, &context));
+
+    ze_command_queue_desc_t queue_desc = {};
+    queue_desc.stype = ZE_STRUCTURE_TYPE_COMMAND_QUEUE_DESC;
+    queue_desc.flags = ZE_COMMAND_QUEUE_FLAG_IN_ORDER;
+    queue_desc.mode = ZE_COMMAND_QUEUE_MODE_ASYNCHRONOUS;
+    queue_desc.priority = ZE_COMMAND_QUEUE_PRIORITY_HIGH;
+    ze_command_list_handle_t cmdList = nullptr;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListCreateImmediate(context, devices[0], &queue_desc, &cmdList));
+
+    ze_bool_t isImmediate = false;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListIsImmediate(cmdList, &isImmediate));
+
+    ze_relaxed_allocation_limits_exp_desc_t relaxed = {};
+    relaxed.stype = ZE_STRUCTURE_TYPE_RELAXED_ALLOCATION_LIMITS_EXP_DESC;
+    relaxed.flags = ZE_RELAXED_ALLOCATION_LIMITS_EXP_FLAG_MAX_SIZE;
+    ze_device_mem_alloc_desc_t dev_desc = {};
+    dev_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+    dev_desc.pNext = &relaxed;
+    dev_desc.flags = ZE_DEVICE_MEM_ALLOC_FLAG_BIAS_CACHED;
+    void *dev_ptr = nullptr;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeMemAllocDevice(context, &dev_desc, 4096, 64, devices[0], &dev_ptr));
+
+    // Device USM pointer must print as a hex address without host dereferencing.
+    auto *device_ts = reinterpret_cast<uint64_t *>(static_cast<uintptr_t>(0xdeadbeef0000ULL));
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListAppendWriteGlobalTimestamp(cmdList, device_ts, nullptr, 0, nullptr));
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeMemFree(context, dev_ptr));
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListDestroy(cmdList));
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextDestroy(context));
+}
+
+TEST(
+    ValidationLayerApiTracing,
+    GivenInputArgsPrintEnabledWhenCallingApisThenEntryLinesShowOnlyCallerInput) {
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeInit(ZE_INIT_FLAG_GPU_ONLY));
+
+    uint32_t driverCount = 0;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&driverCount, nullptr));
+    ASSERT_GT(driverCount, 0u);
+    std::vector<ze_driver_handle_t> drivers(driverCount);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGet(&driverCount, drivers.data()));
+
+    // [in,out] count: the value passed in is printed on entry
+    uint32_t deviceCount = 0;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, nullptr));
+    ASSERT_GT(deviceCount, 0u);
+    std::vector<ze_device_handle_t> devices(deviceCount);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDeviceGet(drivers[0], &deviceCount, devices.data()));
+
+    // [out]: not written yet on entry, must print as an address and not be decoded
+    ze_api_version_t version = static_cast<ze_api_version_t>(0xabababab);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeDriverGetApiVersion(drivers[0], &version));
+
+    // [in,out] properties: on entry only stype and the pNext links are input, the
+    // remaining members are garbage that must not be read (or followed)
+    ze_device_luid_ext_properties_t luid;
+    std::memset(&luid, 0xab, sizeof(luid));
+    luid.stype = ZE_STRUCTURE_TYPE_DEVICE_LUID_EXT_PROPERTIES;
+    luid.pNext = nullptr;
+    ze_device_properties_t props;
+    std::memset(&props, 0xab, sizeof(props));
+    props.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES;
+    props.pNext = &luid;
+    EXPECT_EQ(ZE_RESULT_ERROR_INVALID_NULL_HANDLE, zeDeviceGetProperties(nullptr, &props));
+    zeDeviceGetProperties(devices[0], &props);
+
+    // [in] descriptor: printed in full on entry
+    ze_context_desc_t context_desc = {};
+    context_desc.stype = ZE_STRUCTURE_TYPE_CONTEXT_DESC;
+    ze_context_handle_t context = nullptr;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextCreate(drivers[0], &context_desc, &context));
+
+    // The entry line is printed before the driver runs, so the trace checks do not
+    // depend on what the driver returns for these calls.
+
+    // [in] array: its elements are printed, up to the count from its range
+    ze_context_handle_t context_ex = nullptr;
+    zeContextCreateEx(drivers[0], &context_desc, 1, devices.data(), &context_ex);
+
+    ze_command_queue_desc_t queue_desc = {};
+    queue_desc.stype = ZE_STRUCTURE_TYPE_COMMAND_QUEUE_DESC;
+    ze_command_list_handle_t cmdList = nullptr;
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListCreateImmediate(context, devices[0], &queue_desc, &cmdList));
+
+    // [in] array with a zero count: the (invalid) pointer must not be read
+    auto *bogus_events = reinterpret_cast<ze_event_handle_t *>(static_cast<uintptr_t>(0x10));
+    zeCommandListAppendBarrier(cmdList, nullptr, 0, bogus_events);
+
+    // Device USM pointer: must print as an address on entry too
+    auto *device_ts = reinterpret_cast<uint64_t *>(static_cast<uintptr_t>(0xdeadbeef0000ULL));
+    zeCommandListAppendWriteGlobalTimestamp(cmdList, device_ts, nullptr, 0, nullptr);
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, zeCommandListDestroy(cmdList));
+    if (context_ex != nullptr) {
+        EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextDestroy(context_ex));
+    }
     EXPECT_EQ(ZE_RESULT_SUCCESS, zeContextDestroy(context));
 }

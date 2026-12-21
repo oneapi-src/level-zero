@@ -531,6 +531,24 @@ std::string to_string(ze_result_t result) {
         return "ZE_RESULT_EXT_RTAS_BUILD_DEFERRED";
     } else if (result == ZE_RESULT_EXT_ERROR_OPERANDS_INCOMPATIBLE) {
         return "ZE_RESULT_EXT_ERROR_OPERANDS_INCOMPATIBLE";
+    } else if (result == ZE_RESULT_QUERY_TRUE) {
+        return "ZE_RESULT_QUERY_TRUE";
+    } else if (result == ZE_RESULT_QUERY_FALSE) {
+        return "ZE_RESULT_QUERY_FALSE";
+    } else if (result == ZE_RESULT_ERROR_INVALID_GRAPH) {
+        return "ZE_RESULT_ERROR_INVALID_GRAPH";
+    } else if (result == ZE_RESULT_ERROR_GRAPH_CAPTURE_UNSUPPORTED) {
+        return "ZE_RESULT_ERROR_GRAPH_CAPTURE_UNSUPPORTED";
+    } else if (result == ZE_RESULT_ERROR_GRAPH_CAPTURE_INVALIDATED) {
+        return "ZE_RESULT_ERROR_GRAPH_CAPTURE_INVALIDATED";
+    } else if (result == ZE_RESULT_ERROR_GRAPH_CAPTURE_MERGE_ATTEMPT) {
+        return "ZE_RESULT_ERROR_GRAPH_CAPTURE_MERGE_ATTEMPT";
+    } else if (result == ZE_RESULT_ERROR_COMMAND_LIST_NOT_CAPTURING) {
+        return "ZE_RESULT_ERROR_COMMAND_LIST_NOT_CAPTURING";
+    } else if (result == ZE_RESULT_ERROR_GRAPH_UNJOINED_FORKS) {
+        return "ZE_RESULT_ERROR_GRAPH_UNJOINED_FORKS";
+    } else if (result == ZE_RESULT_ERROR_GRAPH_INTERNAL_EVENT) {
+        return "ZE_RESULT_ERROR_GRAPH_INTERNAL_EVENT";
     } else if (result == ZE_RESULT_ERROR_UNKNOWN) {
         return "ZE_RESULT_ERROR_UNKNOWN";
     } else {
@@ -602,6 +620,7 @@ std::shared_ptr<ZeLogger> createLogger(const std::string &caller) {
     //   logging_enabled=0, log_console=*  → no-op (ZEL_ENABLE_LOADER_LOGGING is required)
     //   logging_enabled=1, log_console=0  → file sink, configured level
     //   logging_enabled=1, log_console=1  → console (stderr), configured level
+    //   logging_enabled=1, log_console=2  → console (stdout), configured level
     if (!logging_enabled) {
         // Pure no-op: no sink, no mutex, no isatty() syscall, no pattern string.
         // ZEL_LOADER_LOG_CONSOLE alone does not activate the logger.
@@ -613,8 +632,9 @@ std::shared_ptr<ZeLogger> createLogger(const std::string &caller) {
     std::shared_ptr<ZeLogger> logger;
     std::string output_dest;
     if (log_console) {
-        logger = std::shared_ptr<ZeLogger>(new ZeLogger(/*use_stderr=*/true, level, log_pattern));
-        output_dest = "stderr (console)";
+        const bool use_stderr = (log_console_mode != 2);
+        logger = std::shared_ptr<ZeLogger>(new ZeLogger(use_stderr, level, log_pattern));
+        output_dest = use_stderr ? "stderr (console)" : "stdout (console)";
     } else {
         // Create the full directory path (equivalent to mkdir -p).
         // Each component is created with mkdir-first, then verified on EEXIST.
@@ -674,7 +694,7 @@ std::shared_ptr<ZeLogger> createLogger(const std::string &caller) {
     if (advanced_mode) {
         std::string cfg;
         cfg  = caller + " logging enabled:";
-        cfg += "\n  ZEL_LOADER_LOG_CONSOLE          : " + std::string(log_console ? "stderr" : "disabled");
+        cfg += "\n  ZEL_LOADER_LOG_CONSOLE          : " + std::string(log_console ? (log_console_mode == 2 ? "stdout" : "stderr") : "disabled");
         cfg += "\n  ZEL_ENABLE_LOADER_LOGGING        : " + std::string(logging_mode == 2 ? "enabled (advanced)" : "enabled");
         cfg += "\n  ZEL_LOADER_LOGGING_LEVEL         : " + log_level;
         cfg += "\n  ZEL_LOADER_LOG_DIR               : " + log_directory;

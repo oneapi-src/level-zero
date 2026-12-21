@@ -1,5 +1,5 @@
 """
- Copyright (C) 2019-2025 Intel Corporation
+ Copyright (C) 2019-2026 Intel Corporation
 
  SPDX-License-Identifier: MIT
 
@@ -815,6 +815,168 @@ def is_enum_bitfield(obj):
         if 'value' in item and value_traits.is_bit(item['value']):
             return True
     return False
+
+"""
+Public:
+    determines whether a (possibly const / pointer) spec type is a flags type,
+    i.e. a `$x_*_flags_t` enum, which C declares as a plain integer typedef
+"""
+def is_flags_type(name, meta):
+    return type_traits.is_flags(_remove_const_ptr(name)) and type_traits.is_enum(name, meta)
+
+"""
+Public:
+    returns the name of the loader::<flags>_to_string() function generated for a flags type
+    e.g., "$x_command_queue_flags_t" -> "ze_command_queue_flags_to_string"
+"""
+def make_flags_to_string_name(namespace, tags, name):
+    return re.sub(r"_t$", "", subt(namespace, tags, _remove_const_ptr(name))) + "_to_string"
+
+"""
+Public:
+    determines whether a pointer parameter points to device memory, which the
+    validation layer must never dereference from the host
+"""
+def is_device_pointer_param(namespace, tags, obj, item):
+    if not item['type'].strip().endswith('*'):
+        return False
+    if item['name'] in ('pLaunchArgumentsBuffer', 'pCountBuffer'):
+        return True
+    return item['name'] == 'dstptr' and make_func_name(namespace, tags, obj) == 'zeCommandListAppendWriteGlobalTimestamp'
+
+_TRACE_INOUT_SCALARS = ('uint16_t', 'uint32_t', 'uint64_t', 'int32_t', 'int64_t', 'size_t', 'double')
+_RE_TRACE_RANGE = r"\[range\(\s*([^,\]]+?)\s*,\s*([^)\]]+?)\s*\)\]"
+
+"""
+Public:
+    decides how the validation layer prints each parameter on API entry, before the
+    driver (and before parameter validation) has run.  Only memory that holds caller
+    input at that point is read:
+      - [out] memory is not written yet, and device memory is not host accessible,
+        so both print as the address only
+      - of an [in,out] structure only stype and the pNext chain links are input
+      - an [in,out] count / size is input; other [in,out] values and buffers are not
+      - an [in] array is read for no more elements than its range allows
+    returns a list of dicts {'name', 'how', 'fn', 'count'}, 'how' being one of
+      'value'   - loader::<fn>(name): a by-value parameter, or an [in] pointer whose
+                  printer reads one element / one structure and handles nullptr
+      'address' - the pointer value only
+      'deref'   - loader::<fn>(*name) unless name is nullptr
+      'header'  - stype of the structure and of each pNext chain element
+      'array'   - the first <count> elements of an [in] array
+      'pnext'   - an [in] extension chain passed as a function parameter
+"""
+def make_entry_trace_args(namespace, tags, obj, meta):
+    params = obj.get('params', [])
+    param_names = set(p['name'] for p in params)
+    args = []
+    for item in params:
+        ptype = item['type'].strip()
+        desc = item.get('desc', '')
+        tag = re.match(r"((?:\[[^\]]*\])*)", desc).group(1)
+        depth = ptype.count('*')
+        # _remove_const_ptr() mishandles "T *" and "T**"
+        base = re.sub(r"\bconst\b|\*|\s", "", ptype)
+        arg = {'name': item['name'], 'how': 'address', 'fn': 'to_string', 'count': None}
+        args.append(arg)
+
+        if depth == 0:
+            arg['how'] = 'value'
+            if is_flags_type(ptype, meta):
+                arg['fn'] = make_flags_to_string_name(namespace, tags, ptype)
+            elif base == '$x_bool_t':
+                arg['fn'] = 'to_string_bool'
+            continue
+
+        is_inout = '[in,out]' in tag or ('[in]' in tag and '[out]' in tag)
+        if ('[out]' in tag and not is_inout) or is_device_pointer_param(namespace, tags, obj, item):
+            continue
+
+        rng = re.search(_RE_TRACE_RANGE, desc)
+        if is_inout:
+            if rng or '[*' in tag or depth != 1:
+                continue
+            if type_traits.is_struct(base, meta) and base.endswith('_desc_t'):
+                arg['how'] = 'value'     # a descriptor is filled in by the caller
+            elif type_traits.is_struct(base, meta):
+                arg['how'] = 'header'
+            elif base in _TRACE_INOUT_SCALARS and re.search(r"(Count|Size)$", item['name']):
+                # capacity in, actual amount out; other [in,out] scalars ("Will contain ...")
+                # hold no input, reading them would print whatever the caller left there
+                arg['how'] = 'deref'
+            continue
+
+        if rng:
+            end = rng.group(2).strip('` ')
+            end_name = end.lstrip('* ')
+            readable = (depth == 1 and base not in ('void', 'char', 'int8_t', 'uint8_t')) or (depth == 2 and base == 'void')
+            if readable and rng.group(1).strip() == '0' and end_name in param_names:
+                arg['how'] = 'array'
+                arg['count'] = "(%s ? *%s : 0)" % (end_name, end_name) if end.startswith('*') else end_name
+            continue
+
+        # const: zeMemGetIpcHandleWithProperties takes a non-const pNext the driver may write
+        if item['name'] == 'pNext' and depth == 1 and base == 'void' and re.search(r"\bconst\b", ptype):
+            arg['how'], arg['fn'] = 'pnext', subt(namespace, tags, '$x') + '_pnext_to_string'
+            continue
+
+        # an array without a [range] has no element count to stay within
+        if depth == 1 and base != 'void' and not re.search(r"\b(list|array) of\b", desc):
+            arg['how'] = 'value'
+    return args
+
+"""
+Public:
+    finds the [out] / [in,out] arrays of a function whose elements the validation layer
+    prints on exit, after a successful call.  The element count comes from the range:
+    for "[range(0, *pCount)]" the driver writes back how many elements it returned, and
+    the layer also caps it by the capacity the caller passed in (saved before the call),
+    so a driver that over-reports cannot make the layer read past the caller's buffer.
+    returns {param name: {'how': 'array'|'chars', 'count': name, 'deref': bool}}
+"""
+def make_exit_trace_arrays(namespace, tags, obj, meta):
+    params = obj.get('params', [])
+    param_names = set(p['name'] for p in params)
+    arrays = {}
+    for item in params:
+        ptype = item['type'].strip()
+        desc = item.get('desc', '')
+        tag = re.match(r"((?:\[[^\]]*\])*)", desc).group(1)
+        if '[out]' not in tag and '[in,out]' not in tag:
+            continue
+        if not ptype.endswith('*') or is_device_pointer_param(namespace, tags, obj, item):
+            continue
+        rng = re.search(_RE_TRACE_RANGE, desc)
+        if not rng or rng.group(1).strip() != '0':
+            continue
+        end = rng.group(2).strip('` ')
+        end_name = end.lstrip('* ')
+        if end_name not in param_names:
+            continue
+        depth = ptype.count('*')
+        base = re.sub(r"\bconst\b|\*|\s", "", ptype)
+        if depth == 1 and base == 'char':
+            how = 'chars'          # bounded: need not be NUL-terminated
+        elif depth == 1 and base not in ('void', 'int8_t', 'uint8_t'):
+            how = 'array'
+        elif depth == 2 and base == 'char':
+            how = 'array'          # driver-returned strings, e.g. kernel names
+        else:
+            continue               # opaque / raw data buffers
+        arrays[item['name']] = {'how': how, 'count': end_name, 'deref': end.startswith('*')}
+    return arrays
+
+"""
+Public:
+    names of the count parameters whose input value (the caller's capacity) the
+    validation layer saves before the driver call, see make_exit_trace_arrays()
+"""
+def make_exit_trace_capacities(namespace, tags, obj, meta):
+    seen = []
+    for a in make_exit_trace_arrays(namespace, tags, obj, meta).values():
+        if a['deref'] and a['count'] not in seen:
+            seen.append(a['count'])
+    return seen
 
 """
 Public:

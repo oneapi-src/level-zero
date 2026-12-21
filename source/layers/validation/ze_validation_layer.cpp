@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (C) 2019-2021 Intel Corporation
+ * Copyright (C) 2019-2026 Intel Corporation
  *
  * SPDX-License-Identifier: MIT
  *
@@ -24,6 +24,7 @@ namespace validation_layer
         }
         enableThreadingValidation = getenv_tobool( "ZE_ENABLE_THREADING_VALIDATION" );
         verboseLogging = getenv_tobool( "ZEL_LOADER_LOGGING_ENABLE_SUCCESS_PRINT" );
+        logInputArgs = getenv_tobool( "ZEL_LOADER_LOGGING_ENABLE_INPUT_ARGS_PRINT" );
 
         // Point at the process-lifetime no-op logger until the loader calls
         // zelLoaderSetLogger().  This is never null, so call sites need no null check.
