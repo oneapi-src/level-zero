@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Intel Corporation
+ * Copyright (C) 2025-2026 Intel Corporation
  * SPDX-License-Identifier: MIT
  */
 
@@ -56,6 +56,40 @@ TEST_F(InitDriverUnitTest, InitWithSingleVPUDriver) {
     ze_result_t result = loader::context->init_driver(vpuDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr);
     EXPECT_EQ(result, ZE_RESULT_SUCCESS);
     EXPECT_TRUE(vpuDriver.ddiInitialized);
+}
+
+// A MIXED driver (e.g. one library serving both a display GPU and an MCDM NPU)
+// must be loaded for both GPU-only and NPU-only requests.
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndGPUOnlyFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_result_t result = loader::context->init_driver(mixedDriver, ZE_INIT_FLAG_GPU_ONLY, nullptr);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndGPUDescFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_init_driver_type_desc_t desc = {};
+    desc.flags = ZE_INIT_DRIVER_TYPE_FLAG_GPU;
+    ze_result_t result = loader::context->init_driver(mixedDriver, 0, &desc);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndVPUOnlyFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_result_t result = loader::context->init_driver(mixedDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
+}
+
+TEST_F(InitDriverUnitTest, InitWithMixedDriverAndNPUDescFlag) {
+    loader::driver_t mixedDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_MIXED);
+    ze_init_driver_type_desc_t desc = {};
+    desc.flags = ZE_INIT_DRIVER_TYPE_FLAG_NPU;
+    ze_result_t result = loader::context->init_driver(mixedDriver, 0, &desc);
+    EXPECT_EQ(result, ZE_RESULT_SUCCESS);
+    EXPECT_TRUE(mixedDriver.ddiInitialized);
 }
 
 TEST_F(InitDriverUnitTest, zeInitWithMultipleDrivers) {
@@ -151,6 +185,32 @@ TEST_F(InitDriverUnitTest, zeInit_NoDDITablesInitialized_WhenGPUFlagOnlyAndNPUDr
     EXPECT_EQ(npuDriver.zesddiInitResult, ZE_RESULT_ERROR_UNINITIALIZED);
     EXPECT_EQ(npuDriver.zetddiInitResult, ZE_RESULT_ERROR_UNINITIALIZED);
     EXPECT_EQ(npuDriver.zerddiInitResult, ZE_RESULT_ERROR_UNINITIALIZED);
+}
+
+// A GPU-only zeInit must not load an NPU driver or record a failure for it,
+// so a later VPU-only zeInit still finds the NPU driver.
+TEST_F(InitDriverUnitTest, zeInit_NPUDriverStillLoads_AfterGPUOnlyCall) {
+    loader::driver_t npuDriver = createNullDriver("ze_fake_npu", loader::ZEL_DRIVER_TYPE_NPU);
+    EXPECT_EQ(ZE_RESULT_ERROR_UNINITIALIZED, loader::context->init_driver(npuDriver, ZE_INIT_FLAG_GPU_ONLY, nullptr));
+    EXPECT_EQ(nullptr, npuDriver.handle);
+    EXPECT_EQ(ZE_RESULT_SUCCESS, npuDriver.initStatus);
+
+    EXPECT_EQ(ZE_RESULT_SUCCESS, loader::context->init_driver(npuDriver, ZE_INIT_FLAG_VPU_ONLY, nullptr));
+    EXPECT_NE(nullptr, npuDriver.handle);
+    EXPECT_TRUE(npuDriver.ddiInitialized);
+}
+
+// A driver typed NPU at discovery that reports GPU devices is retyped from those devices.
+TEST_F(InitDriverUnitTest, driverSorting_NPUTypedDriverReportingGPUDevices_IsRetypedAsGPU) {
+    ze_init_driver_type_desc_t desc = {};
+    desc.stype = ZE_STRUCTURE_TYPE_INIT_DRIVER_TYPE_DESC;
+    desc.flags = UINT32_MAX;
+    loader::driver_vector_t drivers = {createNullDriver("ze_fake_gpu", loader::ZEL_DRIVER_TYPE_NPU)};
+    ASSERT_EQ(ZE_RESULT_SUCCESS, loader::context->init_driver(drivers[0], 0, &desc));
+    ASSERT_TRUE(drivers[0].ddiInitialized);
+
+    loader::context->driverSorting(&drivers, &desc, false);
+    EXPECT_EQ(loader::ZEL_DRIVER_TYPE_DISCRETE_GPU, drivers[0].driverType);
 }
 
 // Simulates zeInit(ZE_INIT_FLAG_VPU_ONLY) when only a GPU driver is present.

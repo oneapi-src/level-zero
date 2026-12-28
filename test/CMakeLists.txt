@@ -25,6 +25,11 @@ if(NOT WIN32)
   target_sources(tests PRIVATE init_driver_unit_tests.cpp)
 endif()
 
+# Windows driver discovery tests need the internal loader symbols, which only static builds link in.
+if(WIN32 AND BUILD_STATIC)
+  target_sources(tests PRIVATE driver_discovery_win_tests.cpp)
+endif()
+
 # Only build init_driver_dynamic_unit_tests for dynamic builds on non-Windows platforms
 # as it requires internal loader symbols that are not exported in Windows DLLs
 if(NOT BUILD_STATIC AND NOT WIN32)
@@ -1251,3 +1256,8 @@ set_property(TEST test_validation_layer_timing_checker PROPERTY ENVIRONMENT "ZE_
 # Timing Checker - live mode must report correct per-API timing data
 add_test(NAME test_validation_layer_timing_checker_data COMMAND tests --gtest_filter=ValidationLayerTimingChecker.GivenTimingCheckerWithLiveLoggingWhenCallingApisThenPerApiTimingDataIsReported)
 set_property(TEST test_validation_layer_timing_checker_data PROPERTY ENVIRONMENT "ZE_ENABLE_VALIDATION_LAYER=1;ZEL_ENABLE_TIMING_CHECKER=1;ZEL_TIMING_CHECKER_LIVE=1;ZE_ENABLE_NULL_DRIVER=1;ZEL_TEST_NULL_DRIVER_TYPE=GPU")
+
+# Windows driver discovery unit tests (DXCore/PCI class typing, driver merging)
+if(WIN32 AND BUILD_STATIC)
+  add_test(NAME driver_discovery_win_tests COMMAND tests --gtest_filter=DriverDiscoveryWin*)
+endif()
