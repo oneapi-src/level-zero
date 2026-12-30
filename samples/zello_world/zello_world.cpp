@@ -1,6 +1,6 @@
 /*
  *
- * Copyright (C) 2020-2025 Intel Corporation
+ * Copyright (C) 2020-2026 Intel Corporation
  *
  * SPDX-License-Identifier: MIT
  *
@@ -219,13 +219,13 @@ int main( int argc, char *argv[] )
         std::cout << "Congratulations, Executing on Driver #" << driver_idx << ", Device #" << 0 << " completed execution!" << std::endl;
 
         if (!zelCheckIsLoaderInTearDown())
-            zeContextDestroy(context);
-        if (!zelCheckIsLoaderInTearDown())
             zeCommandListDestroy(command_list);
         if (!zelCheckIsLoaderInTearDown())
             zeEventDestroy(event);
         if (!zelCheckIsLoaderInTearDown())
             zeEventPoolDestroy(event_pool);
+        if (!zelCheckIsLoaderInTearDown())
+            zeContextDestroy(context);
 
         if (tracing_enabled) {
             status = zelTracerDestroy(tracer);
